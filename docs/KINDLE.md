@@ -158,8 +158,9 @@ upstart job `/etc/upstart/dayfold-agent.conf`) that:
 
 * checks the server when the Kindle wakes up and every 30 minutes while it is awake, **only if Wi-Fi
   is already connected** (it never turns Wi-Fi on), and downloads a new edition to
-  `documents/Dayfold`. Each edition has its own file name (`dayfold-2026-11-13-0002.epub`), so a
-  second edition on the same day is a new book;
+  `documents/Dayfold`. Each paper has its own file name, ending in the reader's name
+  (`dayfold-2026-11-13-0002-Ana.epub`), so a new edition on the same day and a second reader's
+  paper are both new books;
 * keeps the last 7 editions;
 * draws the front page over the stock sleep screen when that option is on (see below).
 
@@ -187,5 +188,5 @@ at `/feed/latest.cover.png?token=...` for your own scripts.
 | --- | --- |
 | "token inválido" | The token was rotated on the dashboard. Update it in **Configurar servidor**. |
 | "rede indisponível" | The Kindle cannot reach the server. Use the server LAN IP, not `localhost`. |
-| Puzzle link shows "Invalid or external link" | The plugin is not installed or the file name was changed. Keep `dayfold-YYYY-MM-DD.epub` and the `.games.json` next to it. |
+| Puzzle link shows "Invalid or external link" | The plugin is not installed or the paper was renamed. Keep the paper and its `.games.json` together, under the names the server gave them. |
 | No games menu | The `.games.json` file is missing. Sync again from the plugin. |

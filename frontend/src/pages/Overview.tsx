@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { locale, t, triggerLabel } from "../i18n";
-import { get, post, fmtDateTime, type Job, type Overview as OverviewT } from "../api";
+import { get, post, fmtDateTime, type Job, type Overview as OverviewT, type Reader } from "../api";
 import { Loading, Press, Stamp, useAction, useLoad } from "../components/ui";
 import { PressImage } from "../components/ui";
 
@@ -32,9 +33,14 @@ export function GenerateButton({ job, onStarted }: { job: Job | null; onStarted:
 export default function Overview() {
   const { data, reload } = useLoad(() => get<OverviewT>("/api/overview"), [], (d) =>
     d?.last_job && ["RUNNING", "QUEUED"].includes(d.last_job.status) ? 2000 : 30000);
+  const { data: readers } = useLoad(() => get<Reader[]>("/api/readers"));
+  const [readerId, setReaderId] = useState<number | null>(null);
   if (!data) return <Loading />;
   const ed = data.latest_edition;
   const job = data.last_job;
+  // The front page and the download are one person's paper, chosen here.
+  const chosen = readerId ?? readers?.[0]?.id ?? null;
+  const own = chosen ? `?reader_id=${chosen}` : "";
 
   return (
     <div>
@@ -60,7 +66,12 @@ export default function Overview() {
                     ? t("Avaliar edição ({rated}/{total})", { rated: data.latest_ratings.rated, total: data.latest_ratings.total })
                     : t("Avaliar edição")}
                 </Link>
-                {ed.epub_url && <a className="btn" href={ed.epub_url}>{t("Baixar EPUB")}</a>}
+                {readers && readers.length > 1 && (
+                  <select aria-label={t("Escolher leitor")} value={chosen ?? ""} onChange={(e) => setReaderId(Number(e.target.value))}>
+                    {readers.map((r) => <option key={r.id} value={r.id}>{r.name.trim() || t("Sem nome")}</option>)}
+                  </select>
+                )}
+                {ed.epub_url && <a className="btn" href={ed.epub_url + own}>{t("Baixar EPUB")}</a>}
                 <Link className="btn" to={`/edicoes/${ed.id}`}>{t("Ver detalhes")}</Link>
                 <Link className="btn" to="/kindle">{t("Enviar ao Kindle")}</Link>
               </div>
@@ -84,7 +95,7 @@ export default function Overview() {
         <aside>
           {ed?.cover_url ? (
             <Link to={`/edicoes/${ed.id}`} className="cover-frame" style={{ display: "block", maxWidth: 380, marginLeft: "auto" }}>
-              <PressImage src={`${ed.cover_url}?v=${ed.id}`} alt={t("Capa da edição {n}", { n: ed.number })} />
+              <PressImage src={`${ed.cover_url}?v=${ed.id}${chosen ? `&reader_id=${chosen}` : ""}`} alt={t("Capa da edição {n}", { n: ed.number })} />
             </Link>
           ) : (
             <div className="empty" style={{ aspectRatio: "3 / 4" }}>{t("A capa da edição aparecerá aqui.")}</div>

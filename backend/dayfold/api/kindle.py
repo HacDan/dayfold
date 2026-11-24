@@ -18,7 +18,7 @@ from ..models import Edition, EditionStatus, Reader
 from ..pipeline.generate import kindle_epub_path, kindle_test_epub, retypeset
 from ..settings import get_section
 from .auth import require_admin, require_reader
-from .editions import reader_paper
+from .editions import paper_filename, reader_paper
 
 router = APIRouter(prefix="/api/kindle", tags=["kindle"], dependencies=[Depends(require_admin)])
 feed = APIRouter(tags=["feed"])
@@ -121,4 +121,4 @@ def download_latest(session: Session = Depends(get_session)) -> FileResponse:
 def feed_latest_native(reader: Reader = Depends(require_reader),
                        session: Session = Depends(get_session)) -> FileResponse:
     path = native_epub(session, _latest(session), reader)
-    return FileResponse(path, media_type=EPUB, filename=path.name)
+    return FileResponse(path, media_type=EPUB, filename=paper_filename(path, reader))

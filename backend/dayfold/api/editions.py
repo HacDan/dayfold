@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -138,8 +139,10 @@ def get_edition(eid: int, session: Session = Depends(get_session)) -> dict:
 
 
 @router.get("/editions/{eid}/cover.png")
-def edition_cover(eid: int, session: Session = Depends(get_session)) -> FileResponse:
-    return _file(_edition(session, eid).cover_path, "image/png")
+def edition_cover(eid: int, reader_id: int | None = None,
+                  session: Session = Depends(get_session)) -> FileResponse:
+    _, cover, _ = _reader_copy(session, _edition(session, eid), reader_id)
+    return _file(cover, "image/png")
 
 
 @router.get("/editions/{eid}/charge.png")
@@ -149,9 +152,10 @@ def edition_charge(eid: int, session: Session = Depends(get_session)) -> FileRes
 
 
 @router.get("/editions/{eid}/edition.epub")
-def edition_epub(eid: int, session: Session = Depends(get_session)) -> FileResponse:
-    e = _edition(session, eid)
-    return _file(e.epub_path, "application/epub+zip", Path(e.epub_path or "x.epub").name)
+def edition_epub(eid: int, reader_id: int | None = None,
+                 session: Session = Depends(get_session)) -> FileResponse:
+    epub, _, reader = _reader_copy(session, _edition(session, eid), reader_id)
+    return _file(epub, "application/epub+zip", paper_filename(epub, reader))
 
 
 @router.post("/editions/{eid}/retypeset")
@@ -307,6 +311,40 @@ def reader_paper(session: Session, e: Edition, reader: Reader) -> tuple[str | No
     return e.epub_path, e.cover_path
 
 
+def _reader_copy(session: Session, e: Edition,
+                 reader_id: int | None) -> tuple[str | None, str | None, Reader | None]:
+    """The chosen reader's own paper, or the edition's own copy when nobody is chosen."""
+    if reader_id is None:
+        return e.epub_path, e.cover_path, None
+    reader = session.get(Reader, reader_id)
+    if reader is None:
+        raise HTTPException(404, tr("leitor não encontrado", "reader not found"))
+    epub, cover = reader_paper(session, e, reader)
+    if epub is None:
+        raise HTTPException(404, tr("este leitor não tem esta edição",
+                                    "this reader has no copy of this edition"))
+    return epub, cover, reader
+
+
+SPACE_AND_UNSAFE = re.compile(r"[^\w.-]+")
+
+
+def paper_filename(epub: str | Path | None, reader: Reader | None) -> str:
+    """The paper's file name, marked with whose copy it is.
+
+    Every reader's EPUB carries the edition's name inside their own folder, so two papers would
+    arrive as the same file — in the browser's download folder and on a device holding two
+    readers' copies. The name goes before the whole extension, so the Kindle variant keeps its
+    own (``…-0001-Ana.kindle.epub``, never ``…-0001.kindle-Ana.epub``).
+    """
+    name = Path(epub or "dayfold.epub")
+    if reader is None:
+        return name.name
+    stem, dot, extension = name.name.partition(".")
+    who = SPACE_AND_UNSAFE.sub("-", reader.name.strip()).strip("-._")
+    return f"{stem}-{who or reader.id}{dot}{extension}"
+
+
 @feed.get("/feed/latest.json")
 def feed_latest(reader: Reader = Depends(require_reader),
                 session: Session = Depends(get_session)) -> dict:
@@ -319,7 +357,10 @@ def feed_latest(reader: Reader = Depends(require_reader),
         "id": f"dayfold-{e.edition_date.isoformat()}-{e.number}", "number": e.number,
         "date": e.edition_date.isoformat(), "title": e.title, "headline": e.headline,
         "epub": "/feed/latest.epub", "games": "/feed/latest.games.json", "cover": "/feed/latest.cover.png",
-        "epub_name": f"{base}.epub", "games_name": f"{base}.games.json",
+        # The device saves under these names: one per reader, or two papers overwrite each other.
+        # The puzzles keep the paper's name so they sit next to it and are pruned with it.
+        "epub_name": paper_filename(epub_source or f"{base}.epub", reader),
+        "games_name": paper_filename(f"{base}.games.json", reader),
         "size": stat.st_size if stat else None,
         # The revision follows the file, not the edition: a re-typeset keeps the same id and file
         # name, so the plugin needs something that tells the new file from the copy it has.
@@ -332,7 +373,7 @@ def feed_latest(reader: Reader = Depends(require_reader),
 def feed_epub(reader: Reader = Depends(require_reader),
               session: Session = Depends(get_session)) -> FileResponse:
     epub, _ = reader_paper(session, _latest(session), reader)
-    return _file(epub, "application/epub+zip", Path(epub or "x.epub").name)
+    return _file(epub, "application/epub+zip", paper_filename(epub, reader))
 
 
 @feed.get("/feed/latest.games.json")
@@ -352,7 +393,7 @@ def feed_cover(reader: Reader = Depends(require_reader),
 def feed_edition(eid: int, reader: Reader = Depends(require_reader),
                  session: Session = Depends(get_session)) -> FileResponse:
     epub, _ = reader_paper(session, _edition(session, eid), reader)
-    return _file(epub, "application/epub+zip", Path(epub or "x.epub").name)
+    return _file(epub, "application/epub+zip", paper_filename(epub, reader))
 
 
 @feed.get("/feed/editions/{eid}.cover.png")

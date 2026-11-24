@@ -89,7 +89,9 @@ end
 -- ------------------------------------------------------------------ helpers
 
 function Dayfold:isEdition(path)
-    return type(path) == "string" and path:match("dayfold%-%d%d%d%d%-%d%d%-%d%d[%-%d]*%.epub$") ~= nil
+    -- The server appends the reader's name to each paper's file name; anything after the date
+    -- and number is that marker, so it must not stop the file from being a Dayfold edition.
+    return type(path) == "string" and path:match("dayfold%-%d%d%d%d%-%d%d%-%d%d[^/]*%.epub$") ~= nil
 end
 
 local function gamesPath(epub)
@@ -116,7 +118,7 @@ function Dayfold:localEditions()
     local list = {}
     if lfs.attributes(self.config.folder, "mode") ~= "directory" then return list end
     for name in lfs.dir(self.config.folder) do
-        if name:match("^dayfold%-%d%d%d%d%-%d%d%-%d%d[%-%d]*%.epub$") then
+        if name:match("^dayfold%-%d%d%d%d%-%d%d%-%d%d[^/]*%.epub$") then
             table.insert(list, self.config.folder .. "/" .. name)
         end
     end

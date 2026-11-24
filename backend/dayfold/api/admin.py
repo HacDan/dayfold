@@ -26,6 +26,8 @@ from ..models import (
     GenerationJob,
     JobStatus,
     Provider,
+    Reader,
+    ReaderEdition,
     ScraperJob,
     ScraperStatus,
     ScraperVersion,
@@ -424,11 +426,16 @@ def preview_game(gid: int, session: Session = Depends(get_session)) -> dict:
 
 
 @router.post("/preview/cover")
-def preview_cover(body: dict, session: Session = Depends(get_session)) -> Response:
-    """Render the cover with unsaved newspaper settings (dashboard live preview)."""
+def preview_cover(body: dict, reader_id: int | None = None,
+                  session: Session = Depends(get_session)) -> Response:
+    """Render the cover with unsaved newspaper settings (dashboard live preview).
+
+    ``reader_id`` composes that person's front page: the agenda comes from their copy of the last
+    printed edition, so a preview never reads a calendar or waits on the network.
+    """
     from ..edition.cover import CoverData, cover_masthead_scale, render_cover
     from ..edition.i18n import LABELS, localized_tagline, long_date, roman, section_name
-    from ..pipeline.generate import GAME_TITLES
+    from ..pipeline.generate import GAME_TITLES, _agenda_view
     from ..settings import NewspaperSettings
 
     current = get_section(session, "newspaper").model_dump()
@@ -438,8 +445,19 @@ def preview_cover(body: dict, session: Session = Depends(get_session)) -> Respon
     except ValidationError as exc:
         raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
     L = LABELS[news.language]
+    reader = (session.get(Reader, reader_id) if reader_id is not None else
+              session.scalar(select(Reader).order_by(Reader.position, Reader.id).limit(1)))
+    if reader_id is not None and reader is None:
+        raise HTTPException(404, tr("leitor não encontrado", "reader not found"))
     latest = session.scalar(select(Edition).where(Edition.status == EditionStatus.READY)
                             .order_by(Edition.id.desc()).limit(1))
+    agenda = None
+    if latest and reader is not None:
+        copy = session.scalar(select(ReaderEdition).where(
+            ReaderEdition.edition_id == latest.id, ReaderEdition.reader_id == reader.id))
+        agenda = (_agenda_view(copy.agenda, L) or None) if copy else None
+    agenda_label = (f"{L['agenda']} · {reader.name.strip()}"
+                    if reader is not None and reader.name.strip() else L["agenda"])
     secondary: list[tuple[str, str]] = []
     headline = "Manchete principal da edição aparece aqui" if news.language == "pt" else "Main headline goes here"
     deck = None
@@ -466,6 +484,7 @@ def preview_cover(body: dict, session: Session = Depends(get_session)) -> Respon
             long_date=long_date(date.today(), news.language), number_label=f"{L['number']} {latest.number + 1 if latest else 1}",
             year_label=f"{L['year']} {roman(1)}", daily_label=L["daily"], headline=headline, deck=deck,
             also_label=L["also"], secondary=secondary, lead_text=lead,
+            agenda=agenda, agenda_label=agenda_label,
             footer=" · ".join(GAME_TITLES[news.language].get(g.kind, g.name)
                               for g in session.scalars(select(Game).where(Game.enabled.is_(True))
                                                        .order_by(Game.position))),

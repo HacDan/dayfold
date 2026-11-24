@@ -416,8 +416,9 @@ def _printed_edition(s, number: int, day: date, readers: list) -> Path:
     for r in readers:
         copy = folder / f"r-{r.id}"
         copy.mkdir()
-        (copy / "dayfold.epub").write_bytes(b"paper")
-        (copy / "cover.png").write_bytes(b"png")
+        # One file per reader, so a test can tell whose paper it got.
+        (copy / "dayfold.epub").write_bytes(f"paper {r.name}".encode())
+        (copy / "cover.png").write_bytes(f"cover {r.name}".encode())
     first = folder / f"r-{readers[0].id}"
     edition = Edition(number=number, edition_date=day, title="Dayfold", status="READY",
                       epub_path=str(first / "dayfold.epub"),
@@ -569,3 +570,159 @@ def test_each_reader_gets_their_own_front_page_cover_and_feed(data_dir, monkeypa
         assert all(papers.values()) and papers["ana"] != papers["bruno"]
         assert covers_by_reader["ana"] != covers_by_reader["bruno"]
         assert c.get("/feed/latest.epub?token=nope").status_code == 401
+
+
+def test_the_cover_preview_prints_the_chosen_readers_agenda(data_dir, monkeypatch):
+    """The preview's front page belongs to the person chosen, not to the first reader.
+
+    It reads the agenda stored in that reader's copy of the last printed edition, so the
+    dashboard never fetches a calendar to draw a preview.
+    """
+    from sqlalchemy import select
+
+    from dayfold.app import app
+    from dayfold.db import session_scope
+    from dayfold.edition import cover as cover_mod
+    from dayfold.models import Reader, ReaderEdition
+    from dayfold.settings import set_section
+
+    agendas = {
+        "Ana": [{"title": "Feriado municipal", "all_day": True, "start": "2026-11-18",
+                 "location": None}],
+        "Bruno": [{"title": "Consulta médica", "all_day": False,
+                   "start": "2026-11-18T09:00:00-03:00", "location": "Clínica"}],
+    }
+    with session_scope() as s:
+        set_section(s, "newspaper", {"language": "en"})
+        ana = s.scalar(select(Reader))
+        ana.name = "Ana"
+        bruno = Reader(name="Bruno", position=1)
+        s.add(bruno)
+        s.flush()
+        _printed_edition(s, 1, date(2026, 11, 18), [ana, bruno])
+        for copy in s.scalars(select(ReaderEdition)):
+            copy.agenda = agendas[s.get(Reader, copy.reader_id).name]
+        ids = {"Ana": ana.id, "Bruno": bruno.id}
+
+    drawn: list = []
+
+    def draw(data, dest, *_):
+        drawn.append(data)
+        dest.write_bytes(b"png")
+        return dest
+
+    monkeypatch.setattr(cover_mod, "render_cover", draw)
+
+    with TestClient(app) as c:
+        def preview(who: str | None = None):
+            query = f"?reader_id={ids[who]}" if who else ""
+            assert c.post(f"/api/preview/cover{query}", json={}).status_code == 200
+            return drawn[-1]
+
+        bruno_page = preview("Bruno")
+        assert bruno_page.agenda == ["09:00 Consulta médica · Clínica"]
+        assert bruno_page.agenda_label == "Today's agenda · Bruno"
+
+        ana_page = preview("Ana")
+        assert ana_page.agenda == ["All day: Feriado municipal"]
+        assert ana_page.agenda_label == "Today's agenda · Ana"
+
+        # No choice keeps the first reader's page, the same paper the edition's own paths hold.
+        assert preview().agenda_label == "Today's agenda · Ana"
+
+
+def test_a_reader_who_joined_after_an_edition_was_printed_gets_no_copy_of_it(data_dir):
+    """The dashboard downloads whichever reader is chosen; one who was not there has no paper.
+
+    Handing over the first reader's copy would put someone else's front page on the screen, so
+    the answer is a missing file, not a silent fallback.
+    """
+    from sqlalchemy import select
+
+    from dayfold.app import app
+    from dayfold.db import session_scope
+    from dayfold.models import Edition, Reader
+
+    with session_scope() as s:
+        ana = s.scalar(select(Reader))
+        ana.name = "Ana"
+        bruno = Reader(name="Bruno", position=1)
+        s.add(bruno)
+        s.flush()
+        readers = [ana, bruno]
+        _printed_edition(s, 1, date(2026, 11, 18), readers)
+        eid = s.scalar(select(Edition.id))
+        tokens = {"Ana": ana.token, "Bruno": bruno.token}
+
+    with session_scope() as s:
+        carla = Reader(name="Carla", position=2)
+        s.add(carla)
+        s.flush()
+        late, late_token = carla.id, carla.token
+
+    with TestClient(app) as c:
+        def paper(rid: int):
+            return c.get(f"/api/editions/{eid}/edition.epub?reader_id={rid}")
+
+        # The chosen reader gets their own paper, and no choice keeps the edition's own copy.
+        assert paper(ana.id).content == b"paper Ana"
+        assert paper(bruno.id).content == b"paper Bruno"
+        assert c.get(f"/api/editions/{eid}/edition.epub").content == b"paper Ana"
+        assert c.get(f"/api/editions/{eid}/cover.png?reader_id={bruno.id}").content == (
+            b"cover Bruno")
+        # Each download is saved under the reader's name, or the second one overwrites the first.
+        anas = paper(ana.id).headers["content-disposition"]
+        brunos = paper(bruno.id).headers["content-disposition"]
+        assert anas != brunos and "Ana" in anas and "Bruno" in brunos
+
+        # The device's feed does the same, in the file names and in the name the plugin saves.
+        feed = {who: c.get(f"/feed/latest.epub?token={tok}").headers["content-disposition"]
+                for who, tok in tokens.items()}
+        assert feed["Ana"] != feed["Bruno"]
+        assert "Ana" in feed["Ana"] and "Bruno" in feed["Bruno"]
+        meta = {who: c.get(f"/feed/latest.json?token={tok}").json()
+                for who, tok in tokens.items()}
+        assert meta["Ana"]["epub_name"].endswith("-Ana.epub")
+        assert meta["Bruno"]["epub_name"].endswith("-Bruno.epub")
+        # The puzzles are saved under the paper's own name, next to it: the device removes them
+        # together, and a name without the reader would leave them behind after every prune.
+        assert meta["Ana"]["games_name"] == meta["Ana"]["epub_name"].replace(
+            ".epub", ".games.json")
+        assert meta["Bruno"]["games_name"] == meta["Bruno"]["epub_name"].replace(
+            ".epub", ".games.json")
+        # OPDS hands out this same per-edition endpoint, so its downloads are told apart too.
+        opds = {who: c.get(f"/feed/editions/{eid}.epub?token={tok}").headers["content-disposition"]
+                for who, tok in tokens.items()}
+        assert opds["Ana"] != opds["Bruno"]
+
+        # She joined after it was printed: this edition has no paper of hers, and nobody else's.
+        assert paper(late).status_code == 404
+        assert c.get(f"/api/editions/{eid}/cover.png?reader_id={late}").status_code == 404
+        assert c.get(f"/feed/editions/{eid}.epub?token={late_token}").status_code == 404
+        # An unknown reader is an error, never a silent fallback to the first one.
+        assert paper(9999).status_code == 404
+        assert c.post("/api/preview/cover?reader_id=9999", json={}).status_code == 404
+        # The preview still composes for her: her next paper has no stored agenda yet.
+        assert c.post(f"/api/preview/cover?reader_id={late}", json={}).status_code == 200
+
+
+def test_a_papers_file_name_says_whose_copy_it_is():
+    """One edition name for every reader, so the download is named after the person."""
+    from dayfold.api.editions import paper_filename
+    from dayfold.models import Reader
+
+    epub = "/editions/2026-11-18-0001/r-2/dayfold-2026-11-18-0001.epub"
+
+    assert paper_filename(epub, Reader(id=2, name="Ana")) == "dayfold-2026-11-18-0001-Ana.epub"
+    # The Kindle variant keeps its whole extension chain at the end.
+    assert paper_filename(epub[:-5] + ".kindle.epub", Reader(id=2, name="Ana")) == (
+        "dayfold-2026-11-18-0001-Ana.kindle.epub")
+    # Nothing chosen keeps the file's own name, and no name can carry a path separator.
+    assert paper_filename(epub, None) == "dayfold-2026-11-18-0001.epub"
+    assert paper_filename(epub, Reader(id=2, name=" Ana Maria/Lima ")) == (
+        "dayfold-2026-11-18-0001-Ana-Maria-Lima.epub")
+    # An unnamed reader is still told apart from the others.
+    assert paper_filename(epub, Reader(id=7, name="  !  ")) == "dayfold-2026-11-18-0001-7.epub"
+    # The puzzles take the paper's name too, so the device keeps and prunes them together.
+    assert paper_filename(epub[:-5] + ".games.json", Reader(id=2, name="Ana")) == (
+        "dayfold-2026-11-18-0001-Ana.games.json")

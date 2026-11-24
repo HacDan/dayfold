@@ -120,6 +120,7 @@ export default function Newspaper({ onTitle }: { onTitle: (t: string) => void })
   const [v, setV] = useState<Settings["values"] | null>(null);
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [coverBusy, setCoverBusy] = useState(false);
+  const [previewReader, setPreviewReader] = useState<number | null>(null);
   const [looking, setLooking] = useState(false);
   const { data: readers, reload: reloadReaders } = useLoad(() => get<Reader[]>("/api/readers"));
   useEffect(() => { if (data) setV(structuredClone(data.values)); }, [data]);
@@ -150,7 +151,8 @@ export default function Newspaper({ onTitle }: { onTitle: (t: string) => void })
   const previewCover = async () => {
     setCoverBusy(true);
     try {
-      const res = await fetch("/api/preview/cover", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(news) });
+      const chosen = previewReader ?? readers?.[0]?.id ?? null;
+      const res = await fetch(`/api/preview/cover${chosen ? `?reader_id=${chosen}` : ""}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(news) });
       if (!res.ok) throw new Error((await res.json()).detail ?? "erro");
       const blob = await res.blob();
       setCoverUrl((old) => { if (old) URL.revokeObjectURL(old); return URL.createObjectURL(blob); });
@@ -423,8 +425,15 @@ export default function Newspaper({ onTitle }: { onTitle: (t: string) => void })
           <TypePreview news={news} family={family} />
           <div className="row" style={{ margin: "16px 0 8px", justifyContent: "space-between" }}>
             <p className="kicker" style={{ margin: 0 }}>{t("Prévia da capa")}</p>
+            {readers && readers.length > 1 && (
+              <select aria-label={t("Escolher leitor")} value={previewReader ?? readers[0].id}
+                onChange={(e) => setPreviewReader(Number(e.target.value))}>
+                {readers.map((r) => <option key={r.id} value={r.id}>{r.name.trim() || t("Sem nome")}</option>)}
+              </select>
+            )}
             <button className="btn small" disabled={coverBusy} onClick={previewCover}>{coverBusy ? t("Compondo…") : t("Atualizar prévia")}</button>
           </div>
+          <p className="hint">{t("A agenda da prévia vem da última edição impressa desse leitor.")}</p>
           {coverUrl ? <div className="cover-frame"><img src={coverUrl} alt={t("Prévia da capa")} /></div>
             : <div className="empty">{t("Clique em “Atualizar prévia” para compor a capa com as configurações acima (sem salvar).")}</div>}
         </aside>

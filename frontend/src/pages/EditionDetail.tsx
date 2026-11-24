@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { locale, t } from "../i18n";
-import { del, get, post, fmtDateTime, USAGE_LABEL, type EditionSummary, type Job, type Settings } from "../api";
+import { del, get, post, fmtDateTime, USAGE_LABEL, type EditionSummary, type Job, type Reader, type Settings } from "../api";
 import { GamePreview } from "../components/games";
 import { Loading, SectionTitle, Stamp, useAction, useLoad } from "../components/ui";
 import { PressImage } from "../components/ui";
@@ -22,8 +23,13 @@ export default function EditionDetail() {
   const { run, busy } = useAction();
   const { data, reload } = useLoad(() => get<Detail>(`/api/editions/${id}`), [id]);
   const { data: cfg } = useLoad(() => get<Settings>("/api/settings"));
+  const { data: readers } = useLoad(() => get<Reader[]>("/api/readers"));
+  const [readerId, setReaderId] = useState<number | null>(null);
   if (!data) return <Loading />;
   const nativeKindle = cfg?.values.kindle.mode === "native";
+  // The download is one person's paper: the reader's own copy, chosen here.
+  const chosen = readerId ?? readers?.[0]?.id ?? null;
+  const own = chosen ? `?reader_id=${chosen}` : "";
   const sections = new Map<string, Detail["articles"]>();
   for (const a of data.articles) {
     const key = a.is_headline ? t("Manchete") : a.section_name;
@@ -33,7 +39,12 @@ export default function EditionDetail() {
   return (
     <div>
       <SectionTitle kicker={`${t("Edição nº {n}", { n: data.number })} · ${new Date(data.date + "T12:00").toLocaleDateString(locale(), { dateStyle: "full" })}`} title={data.headline ?? data.title}>
-        {data.epub_url && <a className="btn primary" href={data.epub_url}>{t("Baixar EPUB")}</a>}
+        {readers && readers.length > 1 && (
+          <select aria-label={t("Escolher leitor")} value={chosen ?? ""} onChange={(e) => setReaderId(Number(e.target.value))}>
+            {readers.map((r) => <option key={r.id} value={r.id}>{r.name.trim() || t("Sem nome")}</option>)}
+          </select>
+        )}
+        {data.epub_url && <a className="btn primary" href={data.epub_url + own}>{t("Baixar EPUB")}</a>}
         {nativeKindle && data.epub_url && (
           <button className="btn" disabled={busy} onClick={() => run(() => post("/api/kindle/send", { edition_id: data.id }), t("Edição enviada ao Kindle"))}>{t("Enviar ao Kindle")}</button>
         )}
@@ -69,7 +80,7 @@ export default function EditionDetail() {
           ))}
         </div>
         <aside>
-          {data.cover_url && <div className="cover-frame" style={{ marginBottom: 24 }}><PressImage src={data.cover_url} alt={t("Capa")} /></div>}
+          {data.cover_url && <div className="cover-frame" style={{ marginBottom: 24 }}><PressImage src={data.cover_url + own} alt={t("Capa")} /></div>}
           {data.charge && (
             <section style={{ marginBottom: 24 }}>
               <p className="kicker">{t("Charge (")}{data.charge.mode === "structured" ? t("roteirizada") : t("ilustrada")})</p>

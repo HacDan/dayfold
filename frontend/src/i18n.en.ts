@@ -322,6 +322,8 @@ export const en: Record<string, string> = {
   "Compondo…": "Composing…",
   "Atualizar prévia": "Refresh preview",
   "Clique em “Atualizar prévia” para compor a capa com as configurações acima (sem salvar).": "Click “Refresh preview” to compose the cover with the settings above (without saving).",
+  "A agenda da prévia vem da última edição impressa desse leitor.": "The preview's agenda comes from that reader's last printed edition.",
+  "Escolher leitor": "Choose reader",
   "Geração iniciada. Acompanhe abaixo.": "Generation started. Follow it below.",
   "Imprimindo…": "Printing…",
   "Gerar jornal agora": "Print today's paper",
