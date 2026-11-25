@@ -155,7 +155,7 @@ def edition_charge(eid: int, session: Session = Depends(get_session)) -> FileRes
 def edition_epub(eid: int, reader_id: int | None = None,
                  session: Session = Depends(get_session)) -> FileResponse:
     epub, _, reader = _reader_copy(session, _edition(session, eid), reader_id)
-    return _file(epub, "application/epub+zip", paper_filename(epub, reader))
+    return _file(epub, "application/epub+zip", paper_filename(session, epub, reader))
 
 
 @router.post("/editions/{eid}/retypeset")
@@ -329,20 +329,33 @@ def _reader_copy(session: Session, e: Edition,
 SPACE_AND_UNSAFE = re.compile(r"[^\w.-]+")
 
 
-def paper_filename(epub: str | Path | None, reader: Reader | None) -> str:
+def _reader_marker(reader: Reader) -> str:
+    """The reader's name as it goes in a file name, or their id when the name has nothing usable."""
+    return SPACE_AND_UNSAFE.sub("-", reader.name.strip()).strip("-._") or str(reader.id)
+
+
+def paper_filename(session: Session, epub: str | Path | None,
+                   reader: Reader | None) -> str:
     """The paper's file name, marked with whose copy it is.
 
     Every reader's EPUB carries the edition's name inside their own folder, so two papers would
     arrive as the same file — in the browser's download folder and on a device holding two
     readers' copies. The name goes before the whole extension, so the Kindle variant keeps its
     own (``…-0001-Ana.kindle.epub``, never ``…-0001.kindle-Ana.epub``).
+
+    Two people can share a name, and a Kindle's filesystem also ignores case, so the marked names
+    are only unique when the household's names are: when two readers share a marker, both carry
+    their id after a ``~`` (``…-0001-Ana~2.epub``), which no sanitized name can contain.
     """
     name = Path(epub or "dayfold.epub")
     if reader is None:
         return name.name
+    marker = _reader_marker(reader)
+    if any(_reader_marker(other).casefold() == marker.casefold()
+           for other in session.scalars(select(Reader)) if other.id != reader.id):
+        marker = f"{marker}~{reader.id}"
     stem, dot, extension = name.name.partition(".")
-    who = SPACE_AND_UNSAFE.sub("-", reader.name.strip()).strip("-._")
-    return f"{stem}-{who or reader.id}{dot}{extension}"
+    return f"{stem}-{marker}{dot}{extension}"
 
 
 @feed.get("/feed/latest.json")
@@ -359,8 +372,8 @@ def feed_latest(reader: Reader = Depends(require_reader),
         "epub": "/feed/latest.epub", "games": "/feed/latest.games.json", "cover": "/feed/latest.cover.png",
         # The device saves under these names: one per reader, or two papers overwrite each other.
         # The puzzles keep the paper's name so they sit next to it and are pruned with it.
-        "epub_name": paper_filename(epub_source or f"{base}.epub", reader),
-        "games_name": paper_filename(f"{base}.games.json", reader),
+        "epub_name": paper_filename(session, epub_source or f"{base}.epub", reader),
+        "games_name": paper_filename(session, f"{base}.games.json", reader),
         "size": stat.st_size if stat else None,
         # The revision follows the file, not the edition: a re-typeset keeps the same id and file
         # name, so the plugin needs something that tells the new file from the copy it has.
@@ -373,7 +386,7 @@ def feed_latest(reader: Reader = Depends(require_reader),
 def feed_epub(reader: Reader = Depends(require_reader),
               session: Session = Depends(get_session)) -> FileResponse:
     epub, _ = reader_paper(session, _latest(session), reader)
-    return _file(epub, "application/epub+zip", paper_filename(epub, reader))
+    return _file(epub, "application/epub+zip", paper_filename(session, epub, reader))
 
 
 @feed.get("/feed/latest.games.json")
@@ -393,7 +406,7 @@ def feed_cover(reader: Reader = Depends(require_reader),
 def feed_edition(eid: int, reader: Reader = Depends(require_reader),
                  session: Session = Depends(get_session)) -> FileResponse:
     epub, _ = reader_paper(session, _edition(session, eid), reader)
-    return _file(epub, "application/epub+zip", paper_filename(epub, reader))
+    return _file(epub, "application/epub+zip", paper_filename(session, epub, reader))
 
 
 @feed.get("/feed/editions/{eid}.cover.png")

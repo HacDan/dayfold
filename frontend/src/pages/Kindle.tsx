@@ -36,12 +36,12 @@ function KOReaderSetup({ token, origin }: { token: string; origin: string }) {
   );
 }
 
-function NativeSetup({ cfg, token, origin, onSaved }: { cfg: KindleCfg; token: string; origin: string; onSaved: () => void }) {
+function NativeSetup({ cfg, token, origin, readerId, onSaved }: { cfg: KindleCfg; token: string; origin: string; readerId: number; onSaved: () => void }) {
   const { run, busy } = useAction();
   const [form, setForm] = useState({ kindle_email: cfg.kindle_email, gmail_address: cfg.gmail_address, gmail_app_password: "", auto_send: cfg.auto_send });
   const save = () => run(() => put("/api/settings/kindle", form), t("Envio por e-mail salvo")).then((r) => { if (r) { setForm({ ...form, gmail_app_password: "" }); onSaved(); } });
   const setGames = (v: boolean) => run(() => put("/api/settings/kindle", { native_games: v }), v ? t("Jogos incluídos na versão Kindle") : t("Jogos removidos da versão Kindle")).then(onSaved);
-  const sendLatest = () => run(() => post<{ message: string }>("/api/kindle/send"), t("Edição enviada ao Kindle")).then(onSaved);
+  const sendLatest = () => run(() => post<{ message: string }>("/api/kindle/send", { reader_id: readerId }), t("Edição enviada ao Kindle")).then(onSaved);
   const test = (send: boolean) => run(() => post<{ download: string }>("/api/kindle/test", { send }), send ? t("Edição de teste enviada ao Kindle") : undefined)
     .then((r) => { if (r && !send) window.location.href = r.download; onSaved(); });
   const configured = Boolean(cfg.kindle_email && cfg.gmail_address && cfg.gmail_app_password_set);
@@ -105,7 +105,7 @@ function NativeSetup({ cfg, token, origin, onSaved }: { cfg: KindleCfg; token: s
           <p className="kicker" style={{ marginTop: 22 }}>{t("3. Envio manual")}</p>
           <p className="small">{t("Baixe o EPUB e envie pelo site Send to Kindle, pelo app Send to Kindle (Windows e macOS) ou pelo app Kindle no celular (Compartilhar › Kindle). Copiar o EPUB por USB não funciona: o leitor do Kindle não abre EPUB.")}</p>
           <div className="row">
-            <a className="btn" href="/api/kindle/latest.epub">{t("Baixar EPUB para Kindle")}</a>
+            <a className="btn" href={`/api/kindle/latest.epub?reader_id=${readerId}`}>{t("Baixar EPUB para Kindle")}</a>
             <a className="btn" href={SEND_TO_KINDLE} target="_blank" rel="noreferrer">{t("Abrir Send to Kindle")}</a>
           </div>
           <p className="small" style={{ marginTop: 12 }}>{t("Endereço para abrir no celular e compartilhar com o app Kindle:")}</p>
@@ -164,7 +164,7 @@ export default function Kindle() {
       </div>
       {cfg.mode === "koreader"
         ? <KOReaderSetup token={token} origin={origin} />
-        : <NativeSetup cfg={cfg} token={token} origin={origin} onSaved={reload} />}
+        : <NativeSetup cfg={cfg} token={token} origin={origin} readerId={reader.id} onSaved={reload} />}
       <hr className="rule thick" />
       <p className="kicker">{t("Bateria e conexão")}</p>
       <p className="small" style={{ maxWidth: 820 }}>

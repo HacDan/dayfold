@@ -46,7 +46,7 @@ export default function EditionDetail() {
         )}
         {data.epub_url && <a className="btn primary" href={data.epub_url + own}>{t("Baixar EPUB")}</a>}
         {nativeKindle && data.epub_url && (
-          <button className="btn" disabled={busy} onClick={() => run(() => post("/api/kindle/send", { edition_id: data.id }), t("Edição enviada ao Kindle"))}>{t("Enviar ao Kindle")}</button>
+          <button className="btn" disabled={busy} onClick={() => run(() => post("/api/kindle/send", { edition_id: data.id, reader_id: chosen }), t("Edição enviada ao Kindle"))}>{t("Enviar ao Kindle")}</button>
         )}
         {data.status === "READY" && <Link className="btn" to={`/edicoes/${data.id}/avaliar`}>{t("Avaliar edição")}</Link>}
         <button className="btn" disabled={busy} onClick={() => run(() => post(`/api/editions/${data.id}/charge`), t("Nova charge desenhada")).then((r) => r && reload())}>{busy ? t("Desenhando…") : t("Refazer charge")}</button>

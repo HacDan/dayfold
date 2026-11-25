@@ -706,23 +706,56 @@ def test_a_reader_who_joined_after_an_edition_was_printed_gets_no_copy_of_it(dat
         assert c.post(f"/api/preview/cover?reader_id={late}", json={}).status_code == 200
 
 
-def test_a_papers_file_name_says_whose_copy_it_is():
+def test_a_papers_file_name_says_whose_copy_it_is(data_dir):
     """One edition name for every reader, so the download is named after the person."""
     from dayfold.api.editions import paper_filename
+    from dayfold.db import session_scope
     from dayfold.models import Reader
 
     epub = "/editions/2026-11-18-0001/r-2/dayfold-2026-11-18-0001.epub"
 
-    assert paper_filename(epub, Reader(id=2, name="Ana")) == "dayfold-2026-11-18-0001-Ana.epub"
-    # The Kindle variant keeps its whole extension chain at the end.
-    assert paper_filename(epub[:-5] + ".kindle.epub", Reader(id=2, name="Ana")) == (
-        "dayfold-2026-11-18-0001-Ana.kindle.epub")
-    # Nothing chosen keeps the file's own name, and no name can carry a path separator.
-    assert paper_filename(epub, None) == "dayfold-2026-11-18-0001.epub"
-    assert paper_filename(epub, Reader(id=2, name=" Ana Maria/Lima ")) == (
-        "dayfold-2026-11-18-0001-Ana-Maria-Lima.epub")
-    # An unnamed reader is still told apart from the others.
-    assert paper_filename(epub, Reader(id=7, name="  !  ")) == "dayfold-2026-11-18-0001-7.epub"
-    # The puzzles take the paper's name too, so the device keeps and prunes them together.
-    assert paper_filename(epub[:-5] + ".games.json", Reader(id=2, name="Ana")) == (
-        "dayfold-2026-11-18-0001-Ana.games.json")
+    with session_scope() as s:
+        ana = Reader(name="Ana")
+        s.add(ana)
+        s.flush()
+        assert paper_filename(s, epub, ana) == "dayfold-2026-11-18-0001-Ana.epub"
+        # The Kindle variant keeps its whole extension chain at the end.
+        assert paper_filename(s, epub[:-5] + ".kindle.epub", ana) == (
+            "dayfold-2026-11-18-0001-Ana.kindle.epub")
+        # Nothing chosen keeps the file's own name, and no name can carry a path separator.
+        assert paper_filename(s, epub, None) == "dayfold-2026-11-18-0001.epub"
+        spaced, unnamed = Reader(name=" Ana Maria/Lima "), Reader(name="  !  ")
+        s.add_all([spaced, unnamed])
+        s.flush()
+        assert paper_filename(s, epub, spaced) == "dayfold-2026-11-18-0001-Ana-Maria-Lima.epub"
+        # An unnamed reader is still told apart from the others.
+        assert paper_filename(s, epub, unnamed) == f"dayfold-2026-11-18-0001-{unnamed.id}.epub"
+        # The puzzles take the paper's name too, so the device keeps and prunes them together.
+        assert paper_filename(s, epub[:-5] + ".games.json", ana) == (
+            "dayfold-2026-11-18-0001-Ana.games.json")
+
+
+def test_readers_who_share_a_name_get_their_own_files(data_dir):
+    """Two people called Ana would otherwise save over each other's paper on one device."""
+    from dayfold.api.editions import paper_filename
+    from dayfold.db import session_scope
+    from dayfold.models import Reader
+
+    epub = "/editions/2026-11-18-0001/r-1/dayfold-2026-11-18-0001.epub"
+
+    with session_scope() as s:
+        ana, other_ana = Reader(name="Ana"), Reader(name="Ana", position=1)
+        # A Kindle's filesystem ignores case, so "Ana" and "ana" are the same file too.
+        lower = Reader(name="ana", position=2)
+        s.add_all([ana, other_ana, lower])
+        s.flush()
+        names = {paper_filename(s, epub, r) for r in (ana, other_ana, lower)}
+        assert len(names) == 3, names
+        # Both carry their own id, after a "~" no sanitized name can contain.
+        assert paper_filename(s, epub, ana) == f"dayfold-2026-11-18-0001-Ana~{ana.id}.epub"
+        assert paper_filename(s, epub, other_ana) == (
+            f"dayfold-2026-11-18-0001-Ana~{other_ana.id}.epub")
+        assert paper_filename(s, epub, lower) == f"dayfold-2026-11-18-0001-ana~{lower.id}.epub"
+        # The puzzles follow the paper, as the Kindle agent's prune assumes.
+        assert paper_filename(s, epub[:-5] + ".games.json", other_ana) == (
+            f"dayfold-2026-11-18-0001-Ana~{other_ana.id}.games.json")

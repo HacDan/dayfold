@@ -40,8 +40,12 @@ def check_configured(cfg: KindleSettings) -> None:
                                  "configure first: " + ", ".join(labels[k][1] for k in missing)))
 
 
-def send_epub(cfg: KindleSettings, epub: Path, subject: str) -> None:
+def send_epub(cfg: KindleSettings, epub: Path, subject: str,
+              filename: str | None = None) -> None:
+    """``filename`` is the name Amazon shows in the Kindle library, which for a reader's paper
+    says whose copy it is; it defaults to the file's own name."""
     check_configured(cfg)
+    filename = filename or epub.name
     if not epub.exists():
         raise KindleMailError(tr(f"arquivo não encontrado: {epub.name}", f"file not found: {epub.name}"))
     if epub.stat().st_size > MAX_BYTES:
@@ -52,7 +56,7 @@ def send_epub(cfg: KindleSettings, epub: Path, subject: str) -> None:
     msg["To"] = cfg.kindle_email
     msg["Subject"] = subject
     msg.set_content(tr("Dayfold: edição enviada para o Kindle.", "Dayfold: edition sent to your Kindle."))
-    msg.add_attachment(epub.read_bytes(), maintype="application", subtype="epub+zip", filename=epub.name)
+    msg.add_attachment(epub.read_bytes(), maintype="application", subtype="epub+zip", filename=filename)
     try:
         with smtplib.SMTP(GMAIL_HOST, GMAIL_PORT, timeout=60) as smtp:
             smtp.starttls(context=ssl.create_default_context())
@@ -67,7 +71,8 @@ def send_epub(cfg: KindleSettings, epub: Path, subject: str) -> None:
         raise KindleMailError(tr(f"falha no envio pelo Gmail: {exc}", f"Gmail send failed: {exc}")) from exc
 
 
-def send_and_record(session: Session, epub: Path, subject: str) -> str:
+def send_and_record(session: Session, epub: Path, subject: str,
+                    filename: str | None = None) -> str:
     """Send, store the outcome in the settings (shown on the dashboard) and return a message.
     Raises KindleMailError after recording a failure."""
     cfg = get_section(session, "kindle")
@@ -75,13 +80,14 @@ def send_and_record(session: Session, epub: Path, subject: str) -> str:
         send_epub(cfg, epub, subject)  # raises the "configure first" error, nothing to record
     stamp = clock.now().strftime("%m/%d/%Y %H:%M" if language() == "en" else "%d/%m/%Y %H:%M")
     try:
-        send_epub(cfg, epub, subject)
+        send_epub(cfg, epub, subject, filename)
     except KindleMailError as exc:
         set_section(session, "kindle", {"last_send_at": stamp, "last_send_ok": False,
                                         "last_send_message": str(exc)})
         session.commit()
         raise
-    message = tr(f"{epub.name} enviado para {cfg.kindle_email}", f"{epub.name} sent to {cfg.kindle_email}")
+    message = tr(f"{filename or epub.name} enviado para {cfg.kindle_email}",
+                 f"{filename or epub.name} sent to {cfg.kindle_email}")
     set_section(session, "kindle", {"last_send_at": stamp, "last_send_ok": True, "last_send_message": message})
     session.commit()
     return message

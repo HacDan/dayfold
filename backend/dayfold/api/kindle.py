@@ -58,6 +58,7 @@ def _subject(session: Session, e: Edition) -> str:
 
 class SendIn(BaseModel):
     edition_id: int | None = None
+    reader_id: int | None = None
 
 
 @router.post("/send")
@@ -65,7 +66,16 @@ def send(body: SendIn, session: Session = Depends(get_session)) -> dict:
     e = session.get(Edition, body.edition_id) if body.edition_id else _latest(session)
     if not e:
         raise HTTPException(404, tr("edição não encontrada", "edition not found"))
-    if not e.epub_path:
+    reader = session.get(Reader, body.reader_id) if body.reader_id is not None else None
+    if body.reader_id is not None and reader is None:
+        raise HTTPException(404, tr("leitor não encontrado", "reader not found"))
+    # The paper sent is the chosen reader's own, never the first reader's by default: another
+    # person's front page is not a fallback, and a reader without a copy has nothing to send.
+    if reader is not None:
+        if reader_paper(session, e, reader)[0] is None:
+            raise HTTPException(404, tr("este leitor não tem esta edição",
+                                        "this reader has no copy of this edition"))
+    elif not e.epub_path:
         raise HTTPException(400, tr("edição sem EPUB para enviar", "edition has no EPUB to send"))
     # Before native_epub(): it can re-typeset an edition whose Kindle variant predates the
     # feature, and a missing mail setup must not rebuild the paper on its way to an error.
@@ -73,13 +83,15 @@ def send(body: SendIn, session: Session = Depends(get_session)) -> dict:
         check_configured(get_section(session, "kindle"))
     except KindleMailError as exc:
         raise HTTPException(400, str(exc)) from exc
-    path = native_epub(session, e, rebuild=False)
+    path = native_epub(session, e, reader, rebuild=False)
     if not path.exists():  # printed before the Kindle variants existed: recomposing is the user's call
         raise HTTPException(400, tr("esta edição foi impressa antes da versão Kindle: use “Recompor” e envie de novo",
                                     "this edition was printed before the Kindle version: "
                                     "use “Re-typeset” and send again"))
     try:
-        return {"message": send_and_record(session, path, _subject(session, e))}
+        # The attachment says whose copy it is, so two readers' papers stay apart in the library.
+        name = paper_filename(session, path, reader)
+        return {"message": send_and_record(session, path, _subject(session, e), name)}
     except KindleMailError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -112,13 +124,21 @@ def download_test(session: Session = Depends(get_session)) -> FileResponse:
 
 
 @router.get("/latest.epub")
-def download_latest(session: Session = Depends(get_session)) -> FileResponse:
-    path = native_epub(session, _latest(session))
-    return FileResponse(path, media_type=EPUB, filename=path.name)
+def download_latest(reader_id: int | None = None,
+                    session: Session = Depends(get_session)) -> FileResponse:
+    """The latest paper for the manual Send to Kindle: the chosen reader's own copy.
+
+    Without a reader it is the edition's own EPUB, as before. An unknown reader, or one without
+    a copy of the edition, is a 404: another person's front page is not a fallback."""
+    reader = session.get(Reader, reader_id) if reader_id is not None else None
+    if reader_id is not None and reader is None:
+        raise HTTPException(404, tr("leitor não encontrado", "reader not found"))
+    path = native_epub(session, _latest(session), reader)
+    return FileResponse(path, media_type=EPUB, filename=paper_filename(session, path, reader))
 
 
 @feed.get("/feed/latest.kindle.epub")
 def feed_latest_native(reader: Reader = Depends(require_reader),
                        session: Session = Depends(get_session)) -> FileResponse:
     path = native_epub(session, _latest(session), reader)
-    return FileResponse(path, media_type=EPUB, filename=paper_filename(path, reader))
+    return FileResponse(path, media_type=EPUB, filename=paper_filename(session, path, reader))

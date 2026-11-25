@@ -159,8 +159,9 @@ upstart job `/etc/upstart/dayfold-agent.conf`) that:
 * checks the server when the Kindle wakes up and every 30 minutes while it is awake, **only if Wi-Fi
   is already connected** (it never turns Wi-Fi on), and downloads a new edition to
   `documents/Dayfold`. Each paper has its own file name, ending in the reader's name
-  (`dayfold-2026-11-13-0002-Ana.epub`), so a new edition on the same day and a second reader's
-  paper are both new books;
+  (`dayfold-2026-11-13-0002-Ana.epub`; when two readers share a name both names carry their id,
+  as in `…-Ana~2.epub`), so a new edition on the same day and a second reader's paper are both
+  new books, and its `.games.json` shares that name;
 * keeps the last 7 editions;
 * draws the front page over the stock sleep screen when that option is on (see below).
 
