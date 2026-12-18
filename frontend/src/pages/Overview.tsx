@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { locale, t, triggerLabel } from "../i18n";
-import { get, post, fmtDateTime, type Job, type Overview as OverviewT, type Reader } from "../api";
+import { get, post, put, fmtDateTime, type Job, type Overview as OverviewT, type Reader } from "../api";
 import { Loading, Press, Stamp, useAction, useLoad } from "../components/ui";
 import { PressImage } from "../components/ui";
 
@@ -10,12 +10,12 @@ const STEP: Record<string, string> = {
   charge: "Desenhando a charge", cover: "Compondo a capa", epub: "Montando o EPUB", done: "Pronto",
 };
 
-export function GenerateButton({ job, onStarted }: { job: Job | null; onStarted: () => void }) {
+export function GenerateButton({ job, onStarted, disabled = false }: { job: Job | null; onStarted: () => void; disabled?: boolean }) {
   const { run, busy } = useAction();
   const running = job && (job.status === "RUNNING" || job.status === "QUEUED");
   return (
     <div>
-      <button className="btn primary big" disabled={busy || !!running}
+      <button className="btn primary big" disabled={busy || !!running || disabled}
         onClick={() => run(() => post("/api/generate"), t("Geração iniciada. Acompanhe abaixo.")).then(onStarted)}>
         {running ? t("Imprimindo…") : t("Gerar jornal agora")}
       </button>
@@ -26,6 +26,24 @@ export function GenerateButton({ job, onStarted }: { job: Job | null; onStarted:
           <div className="log" style={{ marginTop: 10, maxHeight: 160 }}>{job.log.slice(-6).join("\n")}</div>
         </div>
       )}
+    </div>
+  );
+}
+
+function GenerationSwitch({ on, onChange }: { on: boolean; onChange: () => void }) {
+  const { run, busy } = useAction();
+  const toggle = async (value: boolean) => {
+    const r = await run(() => put("/api/settings/schedule", { generation_enabled: value }),
+      value ? t("Geração do jornal ativada") : t("Geração do jornal desativada"));
+    if (r) onChange();
+  };
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <label className="check" style={{ marginBottom: 4 }}>
+        <input type="checkbox" checked={on} disabled={busy} onChange={(e) => toggle(e.target.checked)} />
+        {t("Geração do jornal ativada")}
+      </label>
+      {!on && <p className="small muted">{t("Nenhuma edição nova será gerada, nem pelo agendamento nem pelo botão, até você ativar de novo.")}</p>}
     </div>
   );
 }
@@ -83,7 +101,8 @@ export default function Overview() {
             </>
           )}
           <hr className="rule double" />
-          <GenerateButton job={job} onStarted={reload} />
+          <GenerationSwitch on={data.schedule.generation_enabled} onChange={reload} />
+          <GenerateButton job={job} onStarted={reload} disabled={!data.schedule.generation_enabled} />
           {job && !["RUNNING", "QUEUED"].includes(job.status) && (
             <p className="small muted" style={{ marginTop: 10 }}>
               {t("Última geração:")}{" "}<Stamp status={job.status} /> {fmtDateTime(job.finished_at)} ({triggerLabel(job.trigger)})
@@ -107,9 +126,9 @@ export default function Overview() {
       <div className="grid cols-3 col-rule">
         <section>
           <p className="kicker">{t("Próxima geração")}</p>
-          <div className="stat">{data.schedule.enabled ? data.schedule.time : t("desligado")}</div>
+          <div className="stat">{!data.schedule.generation_enabled ? t("pausada") : data.schedule.enabled ? data.schedule.time : t("desligado")}</div>
           <p className="small muted">
-            {data.schedule.enabled && data.next_run ? t("Próxima: {when} ({tz})", { when: fmtDateTime(data.next_run), tz: data.schedule.timezone }) : t("Agendamento desativado")}
+            {!data.schedule.generation_enabled ? t("Geração do jornal desativada") : data.schedule.enabled && data.next_run ? t("Próxima: {when} ({tz})", { when: fmtDateTime(data.next_run), tz: data.schedule.timezone }) : t("Agendamento desativado")}
           </p>
           <Link className="btn small" to="/jornal">{t("Ajustar horário")}</Link>
         </section>

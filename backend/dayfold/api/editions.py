@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_session
 from ..i18n import tr
-from ..jobs.queue import enqueue_generation
+from ..jobs.queue import GenerationDisabled, enqueue_generation
 from ..models import (
     Article,
     ArticleRating,
@@ -51,7 +51,10 @@ def _file(path: str | None, media: str, filename: str | None = None) -> FileResp
 
 @router.post("/generate")
 def generate_now() -> dict:
-    return {"job_id": enqueue_generation("manual")}
+    try:
+        return {"job_id": enqueue_generation("manual")}
+    except GenerationDisabled as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/jobs")

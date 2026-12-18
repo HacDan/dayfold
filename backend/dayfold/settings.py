@@ -116,6 +116,8 @@ class NewspaperSettings(BaseModel):
 
 
 class ScheduleSettings(BaseModel):
+    # Master switch: off pauses every new edition, scheduled or manual, keeping the schedule as is.
+    generation_enabled: bool = True
     enabled: bool = True
     # Weekdays the paper prints on, Monday first (``date.weekday()``): 0 = Monday, 6 = Sunday.
     days: list[int] = [0, 1, 2, 3, 4, 5, 6]

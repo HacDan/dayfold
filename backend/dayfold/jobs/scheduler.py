@@ -13,7 +13,7 @@ from .. import clock
 from ..db import session_scope
 from ..models import Edition, EditionStatus
 from ..settings import ScheduleSettings, get_section
-from .queue import enqueue_generation
+from .queue import GenerationDisabled, enqueue_generation
 
 log = logging.getLogger("dayfold.scheduler")
 _scheduler: BackgroundScheduler | None = None
@@ -23,7 +23,10 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 def _fire() -> None:
     log.info("geração agendada disparada")
-    enqueue_generation("schedule")
+    try:
+        enqueue_generation("schedule")
+    except GenerationDisabled:
+        log.info("geração desativada: agendamento ignorado")
 
 
 def _trigger(sched: ScheduleSettings) -> CronTrigger:
@@ -39,7 +42,7 @@ def reschedule() -> None:
         sched: ScheduleSettings = get_section(s, "schedule")  # type: ignore[assignment]
     if _scheduler.get_job(JOB_ID):
         _scheduler.remove_job(JOB_ID)
-    if sched.enabled:
+    if sched.enabled and sched.generation_enabled:
         _scheduler.add_job(_fire, _trigger(sched), id=JOB_ID, misfire_grace_time=3600, coalesce=True)
 
 
@@ -59,7 +62,7 @@ def catch_up() -> int | None:
     """
     with session_scope() as s:
         sched: ScheduleSettings = get_section(s, "schedule")  # type: ignore[assignment]
-        if not sched.enabled:
+        if not sched.enabled or not sched.generation_enabled:
             return None
         now = clock.now(sched.timezone)
         if now.weekday() not in sched.days:

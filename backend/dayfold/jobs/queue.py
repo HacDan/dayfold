@@ -45,12 +45,19 @@ def recover_interrupted() -> None:
         discard_failed_attempt(job_id)
 
 
+class GenerationDisabled(RuntimeError):
+    pass
+
+
 def enqueue_generation(trigger: str = "manual") -> int:
     """Queue the day's paper, clearing first what an earlier run left behind: a rerun would
     otherwise print next to the failed edition still sitting on the dashboard."""
     from ..pipeline.generate import discard_failed_attempt
+    from ..settings import get_section
 
     with session_scope() as s:
+        if not get_section(s, "schedule").generation_enabled:  # type: ignore[attr-defined]
+            raise GenerationDisabled("a geração do jornal está desativada")
         running = s.scalar(
             select(GenerationJob.id).where(
                 GenerationJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING])

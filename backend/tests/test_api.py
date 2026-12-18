@@ -305,3 +305,16 @@ def test_overview_knows_when_the_latest_edition_is_not_todays(data_dir):
         body = c.get("/api/overview").json()
         assert body["edition_is_today"] is True
         assert body["latest_edition"]["date"] == today.isoformat()
+
+
+def test_generation_can_be_switched_off(data_dir):
+    from dayfold.app import app
+
+    with TestClient(app) as c:
+        assert c.get("/api/settings").json()["values"]["schedule"]["generation_enabled"] is True
+        r = c.put("/api/settings/schedule", json={"generation_enabled": False})
+        assert r.status_code == 200 and r.json()["generation_enabled"] is False
+        assert c.post("/api/generate").status_code == 409
+        o = c.get("/api/overview").json()
+        assert o["schedule"]["generation_enabled"] is False and o["next_run"] is None
+        assert o["last_job"] is None

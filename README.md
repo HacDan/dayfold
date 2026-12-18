@@ -178,6 +178,8 @@ cd backend && uv run dayfold retypeset 12   # re-typeset edition 12 with the cur
    ranges that keep the Kindle layout intact), number of stories, sections, schedule, cartoon and games,
    closing order (news, cartoon, games), weather and the almanac (moon phase, on this day). The
    cover preview renders with unsaved settings.
+   A **newspaper generation** switch (on by default, also on the front page) pauses every new
+   edition, scheduled or manual, without touching the schedule.
 2. **Sections**: sections and their keywords. Keywords drive the rule based curation and guide the AI.
 3. **Providers**: enable sources, set their usage mode and license notes, test them, add new ones
    manually (feed, generic extraction or CSS selectors) or with assisted creation.
