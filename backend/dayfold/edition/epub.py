@@ -49,6 +49,10 @@ class EditionDoc:
     sources: list[dict] = field(default_factory=list)
     curated_by: str = "rules"
     generated_at: str = ""
+    # Whose copy this is: the library title and identifier carry it, so two readers' papers are
+    # two entries in the Kindle library instead of identical books.
+    reader_id: int | None = None
+    reader_name: str = ""
     # Native Kindle (Send to Kindle, no jailbreak): no KOReader links, and the answer pages sit
     # behind a warning page at the end in case the conversion ignores linear="no".
     native: bool = False
@@ -77,12 +81,17 @@ def build_epub(doc: EditionDoc, dest: Path) -> Path:
         def render(self, **kw) -> str:
             return self.t.render(native=doc.native, **kw)
     book = epub.EpubBook()
-    book.set_identifier(doc.identifier)
     from datetime import date as _date
 
     from .i18n import book_title
 
-    book.set_title(book_title(doc.title, _date.fromisoformat(doc.iso_date), doc.lang))
+    title = book_title(doc.title, _date.fromisoformat(doc.iso_date), doc.lang)
+    if doc.reader_name:
+        title = f"{title} · {doc.reader_name}"
+    book.set_title(title)
+    # Every reader's copy is its own document, even when two readers share a name.
+    book.set_identifier(f"{doc.identifier}-r{doc.reader_id}" if doc.reader_id is not None
+                        else doc.identifier)
     book.set_language(doc.lang)
     book.add_author(doc.title)
     book.add_metadata("DC", "date", doc.iso_date)

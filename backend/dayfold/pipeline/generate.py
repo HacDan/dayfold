@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections import Counter
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -295,6 +296,7 @@ def run_generation_job(job_id: int) -> None:
 def _auto_send_kindle(edition_id: int, epub_path: Path, log) -> None:
     """Native Kindle mode with automatic delivery: e-mail the edition to Send to Kindle.
     A failure is logged and shown on the dashboard, but does not fail the edition."""
+    from ..api.editions import paper_filename
     from ..delivery.kindle_mail import KindleMailError, send_and_record
     from ..edition.i18n import book_title
 
@@ -305,8 +307,15 @@ def _auto_send_kindle(edition_id: int, epub_path: Path, log) -> None:
         ed = s.get(Edition, edition_id)
         lang = get_section(s, "newspaper").language
         path = kindle_epub_path(epub_path, cfg.native_games)
+        # The same paper must not arrive as two documents under two names: the automatic send
+        # names its attachment after the reader whose copy it is, as the manual send does.
+        reader = s.scalar(select(Reader).join(ReaderEdition, ReaderEdition.reader_id == Reader.id)
+                          .where(ReaderEdition.edition_id == edition_id,
+                                 ReaderEdition.epub_path == str(epub_path)))
         try:
-            log("Send to Kindle: " + send_and_record(s, path, book_title(ed.title or "Dayfold", ed.edition_date, lang)))
+            log("Send to Kindle: " + send_and_record(
+                s, path, book_title(ed.title or "Dayfold", ed.edition_date, lang),
+                paper_filename(s, path, reader)))
         except KindleMailError as exc:
             log(tr(f"Send to Kindle falhou: {exc}", f"Send to Kindle failed: {exc}"))
 
@@ -378,6 +387,18 @@ def kindle_epub_path(epub_path: str | Path, games: bool) -> Path:
     """Native Kindle (Send to Kindle) variant written next to the KOReader EPUB."""
     p = Path(epub_path)
     return p.with_name(p.stem + (".kindle-games.epub" if games else ".kindle.epub"))
+
+
+def _reader_labels(copies: list[tuple[int, str, list[dict] | None]]) -> dict[int, str]:
+    """Whose copy each paper is, for its title: the reader's name, or the id when it has none.
+
+    Two readers can share a name, and a Kindle library would then list two identical books, so
+    those carry their id after a ``~`` (``Ana~2``), as the downloaded file names do.
+    """
+    labels = {reader_id: name.strip() or str(reader_id) for reader_id, name, _ in copies}
+    seen = Counter(label.casefold() for label in labels.values())
+    return {reader_id: f"{label}~{reader_id}" if seen[label.casefold()] > 1 else label
+            for reader_id, label in labels.items()}
 
 
 def typeset(edition_id: int, log, test_games: list[dict] | None = None) -> Path:
@@ -482,9 +503,10 @@ def typeset(edition_id: int, log, test_games: list[dict] | None = None) -> Path:
             almanac_lines.append(almanac_view["event"])
     # Each reader gets the same paper with their own front page: only the cover differs, so the
     # cover and the EPUB are built once per reader from the one edition.
-    blocks = [(reader_id, _agenda_view(snapshot, L) or None,
+    labels = _reader_labels(copies)
+    blocks = [(reader_id, labels[reader_id], _agenda_view(snapshot, L) or None,
                f"{L['agenda']} · {name.strip()}" if name.strip() else L["agenda"])
-              for reader_id, name, snapshot in copies] or [(None, None, L["agenda"])]
+              for reader_id, name, snapshot in copies] or [(None, "", None, L["agenda"])]
     cover_data = CoverData(
         title=news.title, masthead_font=news.masthead_font,
         masthead_scale=cover_masthead_scale(news.typography.masthead),
@@ -507,7 +529,8 @@ def typeset(edition_id: int, log, test_games: list[dict] | None = None) -> Path:
     base = edition_basename(ed_date, number)
     cover_name = "cover-test.png" if test_games is not None else "cover.png"
 
-    def edition_doc(cover: Path) -> EditionDoc:
+    def edition_doc(cover: Path, reader_id: int | None = None,
+                    reader_name: str = "") -> EditionDoc:
         return EditionDoc(
             identifier=identifier, lang=lang, title=news.title,
             tagline=localized_tagline(news.tagline, lang),
@@ -519,16 +542,17 @@ def typeset(edition_id: int, log, test_games: list[dict] | None = None) -> Path:
             sections=ordered_sections, games=[dict(g) for g in games], charge=charge,
             closing_order=news.closing_order, sources=sources, curated_by=curated_by,
             generated_at=generated_stamp(clock.now(tz), lang),
+            reader_id=reader_id, reader_name=reader_name,
         )
 
     if test_games is not None:
         blocks = blocks[:1]  # the device test is one file, from the first reader's paper
-    elif any(reader_id for reader_id, _, _ in blocks):
+    elif any(reader_id is not None for reader_id, *_ in blocks):
         # Files from before readers existed lived at the root of the edition's directory.
         for old in out_dir.glob("dayfold-*.epub"):
             old.unlink()
     built: list[tuple[int | None, Path, Path]] = []
-    for reader_id, agenda_lines, agenda_label in blocks:
+    for reader_id, reader_name, agenda_lines, agenda_label in blocks:
         # One subdirectory per reader: same date and number, a different front page.
         cdir = out_dir if reader_id is None else out_dir / f"r-{reader_id}"
         cdir.mkdir(parents=True, exist_ok=True)
@@ -536,10 +560,12 @@ def typeset(edition_id: int, log, test_games: list[dict] | None = None) -> Path:
             old.unlink()
         data = replace(cover_data, agenda=agenda_lines, agenda_label=agenda_label)
         cover_path = render_cover(data, cdir / cover_name, device.cover_width, device.cover_height)
-        doc = edition_doc(cover_path)
+        doc = edition_doc(cover_path, reader_id, reader_name)
         if test_games is not None:
+            # The test edition is nobody's paper: it keeps the plain title and identifier.
             test_doc = replace(doc, native=True, test_checklist=True,
-                               identifier=identifier + "-kindle-test", games=[dict(g) for g in games])
+                               identifier=identifier + "-kindle-test",
+                               reader_id=None, reader_name="", games=[dict(g) for g in games])
             built.append((reader_id, cover_path,
                           build_epub(test_doc, cdir / f"{base}.kindle-test.epub")))
             continue

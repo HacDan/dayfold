@@ -161,7 +161,7 @@ upstart job `/etc/upstart/dayfold-agent.conf`) that:
   `documents/Dayfold`. Each paper has its own file name, ending in the reader's name
   (`dayfold-2026-11-13-0002-Ana.epub`; when two readers share a name both names carry their id,
   as in `…-Ana~2.epub`), so a new edition on the same day and a second reader's paper are both
-  new books, and its `.games.json` shares that name;
+  new books. Its title says whose copy it is, and its `.games.json` shares the paper's name;
 * keeps the last 7 editions;
 * draws the front page over the stock sleep screen when that option is on (see below).
 

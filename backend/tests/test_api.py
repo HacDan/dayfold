@@ -176,6 +176,48 @@ def test_send_a_chosen_readers_paper_to_the_kindle(data_dir, monkeypatch):
     ]
 
 
+def test_auto_send_names_its_attachment_like_a_manual_send(data_dir, monkeypatch):
+    """A scheduled and a manual send of the same paper must not become two library entries."""
+    from dayfold.db import session_scope
+    from dayfold.delivery import kindle_mail
+    from dayfold.models import Edition, EditionStatus, Reader, ReaderEdition
+    from dayfold.pipeline.generate import _auto_send_kindle, kindle_epub_path
+    from dayfold.settings import set_section
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        kindle_mail, "send_and_record",
+        lambda s, path, subject, filename: sent.append((str(path), filename)) or "ok")
+
+    folder = data_dir / "editions" / "2026-11-18-0001"
+    folder.mkdir(parents=True)
+    with session_scope() as s:
+        set_section(s, "kindle", {"mode": "native", "auto_send": True})
+        ana, bruno = Reader(name="Ana"), Reader(name="Bruno", position=1)
+        s.add_all([ana, bruno])
+        s.flush()
+        papers = {}
+        for r in (ana, bruno):
+            own = folder / f"r-{r.id}" / "dayfold-2026-11-18-0001.epub"
+            own.parent.mkdir()
+            own.write_bytes(b"PK " + r.name.encode())
+            kindle_epub_path(own, True).write_bytes(b"PK " + r.name.encode())
+            papers[r.id] = own
+        e = Edition(number=1, edition_date=date(2026, 11, 18), title="Dayfold",
+                    status=EditionStatus.READY, epub_path=str(papers[ana.id]))
+        s.add(e)
+        s.flush()
+        for r in (ana, bruno):
+            s.add(ReaderEdition(edition_id=e.id, reader_id=r.id, epub_path=str(papers[r.id])))
+        eid, ana_id = e.id, ana.id
+
+    _auto_send_kindle(eid, papers[ana_id], lambda msg: None)
+
+    # The first reader's paper, named as the manual send names it, not the unmarked file.
+    assert sent == [(str(kindle_epub_path(papers[ana_id], True)),
+                     "dayfold-2026-11-18-0001-Ana.kindle-games.epub")]
+
+
 def test_send_refuses_an_edition_that_predates_the_kindle_version(data_dir, monkeypatch):
     """Sending must not recompose an archived paper behind the user's back: it asks for Recompor."""
     from dayfold.api import kindle as api

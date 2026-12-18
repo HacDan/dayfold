@@ -8,6 +8,8 @@ the household gets the same stories with their own agenda, cover and EPUB.
 from __future__ import annotations
 
 import logging
+import re
+import zipfile
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -537,10 +539,21 @@ def test_each_reader_gets_their_own_front_page_cover_and_feed(data_dir, monkeypa
         edition = s.scalar(select(Edition))
         copies = {c.reader_id: c for c in edition.copies}
         assert set(copies) == set(ids.values())
+        books: dict[int, str] = {}
         for rid in ids.values():
             epub = Path(copies[rid].epub_path)
             assert epub.exists() and epub.parent.name == f"r-{rid}"
             assert kindle_epub_path(epub, True).exists()
+            with zipfile.ZipFile(kindle_epub_path(epub, True)) as z:
+                books[rid] = z.read("EPUB/content.opf").decode()
+        # The library says whose paper each one is, and keeps the two documents apart.
+        titles = {rid: re.search(r"<dc:title[^>]*>(.*?)</dc:title>", opf, re.S).group(1)
+                  for rid, opf in books.items()}
+        stored_ids = {rid: re.search(r"<dc:identifier[^>]*>(.*?)</dc:identifier>", opf, re.S).group(1)
+                      for rid, opf in books.items()}
+        assert "Ana" in titles[ids["ana"]] and "Bruno" in titles[ids["bruno"]]
+        assert len(set(titles.values())) == 2
+        assert len(set(stored_ids.values())) == 2
         # the edition's own paths stay the first reader's paper
         first = ids["ana"] if ids["ana"] < ids["bruno"] else ids["bruno"]
         assert edition.epub_path == copies[first].epub_path
@@ -570,6 +583,16 @@ def test_each_reader_gets_their_own_front_page_cover_and_feed(data_dir, monkeypa
         assert all(papers.values()) and papers["ana"] != papers["bruno"]
         assert covers_by_reader["ana"] != covers_by_reader["bruno"]
         assert c.get("/feed/latest.epub?token=nope").status_code == 401
+
+
+def test_readers_who_share_a_name_get_different_epub_titles():
+    """Two Anas would otherwise arrive in the library as books with the same title."""
+    from dayfold.pipeline.generate import _reader_labels
+
+    assert _reader_labels([(1, "Ana", None)]) == {1: "Ana"}
+    # As with the file names, both same-named readers carry their id so neither title repeats.
+    assert _reader_labels([(1, "Ana", None), (2, "ana", None), (3, "  ", None)]) == {
+        1: "Ana~1", 2: "ana~2", 3: "3"}
 
 
 def test_the_cover_preview_prints_the_chosen_readers_agenda(data_dir, monkeypatch):
