@@ -1,3 +1,4 @@
+import io
 import re
 import zipfile
 from pathlib import Path
@@ -89,3 +90,90 @@ def test_the_cover_masthead_scale_stays_inside_the_slider_range():
     lo, default, hi = TYPE_RANGES["masthead"]
     assert cover_masthead_scale(hi * 10) == hi / default
     assert cover_masthead_scale(0) == lo / default
+
+
+def test_epub_reuses_puzzle_pngs_across_builds(tmp_path: Path):
+    """The same puzzle is encoded once, not once per EPUB variant or reader."""
+    import copy
+
+    from PIL import Image
+
+    from dayfold.edition import puzzles
+
+    cover = render_cover(CoverData(title="Dayfold", masthead_font="chomsky", tagline="t", long_date="Hoje",
+                                   number_label="Nº 1", year_label="Ano I", daily_label="Diária",
+                                   headline="Manchete de teste"),
+                         tmp_path / "cover.png")
+    games = []
+    for kind, fn in (("sudoku", lambda r: sudoku(r)), ("crossword", lambda r: crossword(r))):
+        p, s = fn(seeded("cache-test", kind))
+        games.append({"kind": kind, "title": kind, "puzzle": p, "solution": s})
+    doc = EditionDoc(identifier="dayfold-test", lang="pt", title="Dayfold", tagline="t", long_date="Hoje",
+                     short_date="hoje", iso_date="2026-01-01", number_label="Nº 1", year_label="Ano I",
+                     masthead_font="chomsky", typography={"masthead": 3, "headline": 2, "title": 1.4,
+                                                          "subtitle": 1, "body": 1, "line_height": 1.5},
+                     cover_path=cover, sections=[], games=games)
+    second = copy.deepcopy(doc)
+
+    puzzles._sudoku_png.cache_clear()
+    puzzles._crossword_png.cache_clear()
+    first_epub = build_epub(doc, tmp_path / "first.epub")
+    sudoku_after_first = puzzles._sudoku_png.cache_info()
+    crossword_after_first = puzzles._crossword_png.cache_info()
+    build_epub(second, tmp_path / "second.epub")
+    sudoku_after_second = puzzles._sudoku_png.cache_info()
+    crossword_after_second = puzzles._crossword_png.cache_info()
+
+    # Two images for each puzzle kind: puzzle grid and solution.
+    assert sudoku_after_first.misses == 2 and crossword_after_first.misses == 2
+    # The second EPUB gets the same bytes from the cache: no new PNG encodes.
+    assert sudoku_after_second.misses == sudoku_after_first.misses
+    assert crossword_after_second.misses == crossword_after_first.misses
+    assert sudoku_after_second.hits - sudoku_after_first.hits == 2
+    assert crossword_after_second.hits - crossword_after_first.hits == 2
+
+    # The cached bytes are the same valid images both builds embed.
+    with zipfile.ZipFile(first_epub) as first, zipfile.ZipFile(tmp_path / "second.epub") as second_zip:
+        images = [n for n in first.namelist() if n.endswith(("sudoku_0.png", "crossword_1.png"))]
+        assert images
+        for name in images:
+            assert first.read(name) == second_zip.read(name)
+            with Image.open(io.BytesIO(first.read(name))) as im:
+                assert im.format == "PNG" and im.mode == "L"
+
+
+def test_png_saves_do_not_spend_optimize_effort(tmp_path: Path, monkeypatch):
+    """optimize=True made Pillow retry many zlib strategies (10x slower) for <5% fewer bytes."""
+    from PIL import Image
+
+    from dayfold.edition import images, puzzles
+    from dayfold.edition.puzzles import crossword_png, sudoku_png
+
+    calls: list[dict] = []
+    original = Image.Image.save
+
+    def spy(self, fp, format=None, **kw):  # noqa: A002 - mirrors Pillow's signature
+        calls.append(dict(kw))
+        return original(self, fp, format, **kw)
+
+    monkeypatch.setattr(Image.Image, "save", spy)
+    puzzles._sudoku_png.cache_clear()
+    puzzles._crossword_png.cache_clear()
+    images.to_eink_png(Image.new("L", (40, 60), 200), tmp_path / "cover.png")
+    p, s = sudoku(seeded("png-save-test", "sudoku"))
+    sudoku_png(p["grid"])
+    cg, _ = crossword(seeded("png-save-test", "crossword"))
+    crossword_png(cg["grid"], cg["numbers"])
+
+    assert len(calls) == 3
+    assert all(not kw.get("optimize") for kw in calls)
+
+    # Encoding without optimize keeps the exact pixels: only the zlib effort differs.
+    from PIL import Image as PILImage
+
+    img = PILImage.new("L", (120, 90), 0)
+    buf_a, buf_b = io.BytesIO(), io.BytesIO()
+    img.save(buf_a, "PNG", optimize=True)
+    img.save(buf_b, "PNG")
+    assert PILImage.open(io.BytesIO(buf_a.getvalue())).tobytes() == \
+        PILImage.open(io.BytesIO(buf_b.getvalue())).tobytes()
