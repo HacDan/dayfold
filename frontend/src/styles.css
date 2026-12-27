@@ -251,10 +251,12 @@ table.ledger .name { font-family: var(--display); font-weight: 700; font-size: 1
 @keyframes ink-settle { from { opacity: 0; transform: translateY(4px); } }
 
 
-/* Front page cover comes off the press, top to bottom, once it has loaded. */
+/* Front page cover comes off the press, top to bottom, once it has loaded. Pending images are
+   hidden with opacity, not clip-path: a clipped-to-zero box never reaches the lazy loader. */
 .cover-frame img { clip-path: inset(0 0 0 0); }
-.cover-frame img[data-loaded="pending"] { clip-path: inset(0 0 100% 0); }
-.cover-frame img[data-loaded="fresh"] { transition: clip-path 280ms var(--ease-out); }
+.cover-frame img[data-loaded="pending"] { opacity: 0; }
+.cover-frame img[data-loaded="fresh"] { animation: ink-reveal 280ms var(--ease-out) both; }
+@keyframes ink-reveal { from { clip-path: inset(0 0 100% 0); opacity: 0; } }
 /* data-loaded="cached": already seen, shown at once (no reveal on every visit). */
 
 /* Pressable things give a little under the finger. */
@@ -297,8 +299,8 @@ table.ledger .name { font-family: var(--display); font-weight: 700; font-size: 1
 @media (prefers-reduced-motion: reduce) {
   .page-enter, .reveal { animation: fade 150ms ease backwards; }
   .stamp[data-changed="true"] { animation: fade 180ms ease; }
-  .cover-frame img[data-loaded="pending"] { clip-path: none; opacity: 0; }
-  .cover-frame img[data-loaded="fresh"] { clip-path: none; transition: opacity 200ms ease; }
+  .cover-frame img[data-loaded="pending"] { opacity: 0; }
+  .cover-frame img[data-loaded="fresh"] { animation: fade 150ms ease; }
   .btn:active:not(:disabled) { transform: none; }
   .modal, .toast { transition: opacity 200ms ease; }
   @starting-style { .modal { transform: none; } .toast { transform: translate(-50%, 0); } }

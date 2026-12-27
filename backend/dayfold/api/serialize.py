@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime
 
 from ..models import Edition, GenerationJob, Provider, ScraperJob, ScraperVersion
@@ -15,12 +16,23 @@ def section_label(topics: dict[str, str], slug: str) -> str:
     return topics.get(slug) or slug.replace("-", " ").strip().capitalize() or slug
 
 
+def _cover_rev(path: str | None) -> int | None:
+    """Cover file revision in milliseconds: enough to bust caches, exact in JavaScript."""
+    if not path:
+        return None
+    try:
+        return os.stat(path).st_mtime_ns // 1_000_000
+    except OSError:
+        return None
+
+
 def edition_summary(e: Edition) -> dict:
     return {
         "id": e.id, "number": e.number, "date": e.edition_date.isoformat(), "title": e.title,
         "status": e.status, "headline": e.headline, "stats": e.stats, "curated_by": e.curated_by,
         "created_at": iso(e.created_at), "has_epub": bool(e.epub_path),
         "cover_url": f"/api/editions/{e.id}/cover.png" if e.cover_path else None,
+        "cover_rev": _cover_rev(e.cover_path),
         "epub_url": f"/api/editions/{e.id}/edition.epub" if e.epub_path else None,
     }
 

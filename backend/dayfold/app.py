@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
 from .api import admin, auth, editions, kindle, providers, readers
 from .bootstrap import bootstrap
@@ -34,6 +35,13 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Dayfold", version="0.1.0", lifespan=lifespan)
+# Text, JSON, CSS, JS and fonts shrink well; images, EPUBs and range replies do not.
+app.add_middleware(
+    GZipMiddleware,
+    minimum_size=500,
+    compresslevel=6,
+    exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/epub+zip"),
+)
 app.include_router(auth.router)
 app.include_router(admin.router)
 app.include_router(providers.router)
