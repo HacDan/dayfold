@@ -28,10 +28,20 @@ from ..models import (
 from ..settings import CurationSettings, NewspaperSettings
 from .feedback import Preferences, load_preferences, ranked
 
+_COMBINING: dict[int, None] | None = None
+
+
+def _combining_table() -> dict[int, None]:
+    global _COMBINING
+    if _COMBINING is None:
+        _COMBINING = {i: None for i in range(0x110000) if unicodedata.combining(chr(i))}
+    return _COMBINING
+
 
 def fold(s: str) -> str:
-    s = unicodedata.normalize("NFKD", s.lower())
-    return "".join(c for c in s if not unicodedata.combining(c))
+    if s.isascii():
+        return s.lower()
+    return unicodedata.normalize("NFKD", s.lower()).translate(_combining_table())
 
 
 TOKEN = re.compile(r"[a-z0-9]{3,}")
@@ -63,12 +73,36 @@ class Pick:
     is_headline: bool = False
 
 
+def _boundary_ok(ch: str) -> bool:
+    return not ("a" <= ch <= "z" or "0" <= ch <= "9")
+
+
+def _has_keyword(haystack: str, keyword: str) -> bool:
+    """Whether ``keyword`` occurs between non-alphanumeric boundaries in ``haystack``.
+
+    Same test as ``re.search(rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])", haystack)``,
+    without compiling a regexp per keyword, topic and article.
+    """
+    start = 0
+    size = len(keyword)
+    end = len(haystack)
+    while True:
+        i = haystack.find(keyword, start)
+        if i < 0:
+            return False
+        after = i + size
+        if ((i == 0 or _boundary_ok(haystack[i - 1]))
+                and (after >= end or _boundary_ok(haystack[after]))):
+            return True
+        start = i + 1
+
+
 def _keyword_hits(text: str, keywords: list[str]) -> int:
     t = f" {fold(text)} "
     hits = 0
     for kw in keywords:
         k = fold(kw).strip()
-        if k and re.search(rf"(?<![a-z0-9]){re.escape(k)}(?![a-z0-9])", t):
+        if k and _has_keyword(t, k):
             hits += 1
     return hits
 
@@ -123,6 +157,26 @@ def candidates(session: Session, cur: CurationSettings, log: Callable[[str], Non
     blocked = [fold(b) for b in cur.blocked_keywords if b.strip()]
     langs = {lang[:2] for lang in cur.languages}
     providers = {p.id: p for p in session.scalars(select(Provider))}
+    # Fold and classify every topic keyword once per call: the old scoring refolded the same
+    # words for every candidate and every topic. Plain word tokens are checked against the
+    # folded text's token set; anything else (phrases, punctuation, short words) uses a
+    # boundary scan over the folded text. Both answer exactly what _keyword_hits answers.
+    keyword_list: list[tuple[str, bool]] = []  # (folded keyword, is a plain TOKEN)
+    keyword_index: dict[str, int] = {}
+    topic_keywords: list[list[int]] = []
+    for t in topics:
+        indices: list[int] = []
+        for kw in t.keywords:
+            k = fold(kw).strip()
+            if not k:
+                continue
+            j = keyword_index.get(k)
+            if j is None:
+                j = len(keyword_list)
+                keyword_index[k] = j
+                keyword_list.append((k, TOKEN.fullmatch(k) is not None))
+            indices.append(j)
+        topic_keywords.append(indices)
     def score(a: Article, fallback: bool = False) -> tuple[Candidate | None, str]:
         """The candidate for one article, or the reason it was dropped."""
         provider = providers.get(a.provider_id)
@@ -143,8 +197,22 @@ def candidates(session: Session, cur: CurationSettings, log: Callable[[str], Non
             best_hits = 0
         else:
             best, best_hits = None, 0
-            for t in topics:
-                hits = _keyword_hits(a.title, t.keywords) * 3 + _keyword_hits(text, t.keywords)
+            ftitle = fold(a.title)
+            ftitle_padded = f" {ftitle} "
+            ftext_padded = f" {ftext} "
+            title_tokens = set(TOKEN.findall(ftitle))
+            text_tokens = set(TOKEN.findall(ftext))
+            title_hits = [
+                (k in title_tokens) if plain else _has_keyword(ftitle_padded, k)
+                for k, plain in keyword_list
+            ]
+            text_hits = [
+                (k in text_tokens) if plain else _has_keyword(ftext_padded, k)
+                for k, plain in keyword_list
+            ]
+            for t, indices in zip(topics, topic_keywords, strict=True):
+                hits = (sum(title_hits[j] for j in indices) * 3
+                        + sum(text_hits[j] for j in indices))
                 if t.slug in (provider.sections if provider else (a.category,)):
                     hits += 4
                 if hits > best_hits:
@@ -218,16 +286,71 @@ def _older_unused(session: Session, since: datetime, used, want: int) -> list[Ar
 
 
 def _dedupe(out: list[Candidate]) -> list[Candidate]:
-    """Best scored first, one candidate per story: same headline from two feeds prints once."""
+    """Best scored first, one candidate per story: same headline from two feeds prints once.
+
+    A story is a duplicate when its title token Jaccard similarity with a kept story is at
+    least 0.6. A length filter, prefix filter and token inverted index find every possible
+    duplicate without comparing every pair: the old loop was quadratic in the candidates.
+    """
     out = sorted(out, key=lambda c: -c.score)
+    token_sets = [tokens(c.article.title) for c in out]
+    frequency: dict[str, int] = {}
+    for tk in token_sets:
+        for token in tk:
+            frequency[token] = frequency.get(token, 0) + 1
+    # Rare tokens first, so prefixes carry the most selective tokens.
+    order = {token: i for i, token in enumerate(sorted(frequency, key=lambda t: (frequency[t], t)))}
     kept: list[Candidate] = []
-    toks: list[set[str]] = []
-    for c in out:
-        tk = tokens(c.article.title)
-        if any(jaccard(tk, other) >= 0.6 for other in toks):
+    kept_sizes: list[int] = []
+    kept_masks: list[int] = []
+    by_size: dict[int, list[int]] = {}
+    postings: dict[tuple[str, int], list[tuple[int, int]]] = {}
+    for candidate, tk in zip(out, token_sets, strict=True):
+        ordered = sorted(tk, key=order.__getitem__)
+        n = len(ordered)
+        if n == 0:
+            # jaccard() is 0 when either set is empty, so an empty title is never a duplicate.
+            kept.append(candidate)
+            kept_sizes.append(0)
+            kept_masks.append(0)
             continue
-        kept.append(c)
-        toks.append(tk)
+        # jaccard >= 0.6 requires 0.6 <= m/n <= 1/0.6 and overlap >= 3(n+m)/8.
+        min_m = (3 * n + 4) // 5  # ceil(0.6 * n)
+        max_m = (5 * n) // 3  # floor(n / 0.6)
+        mask = 0
+        for token in ordered:
+            mask |= 1 << order[token]
+        duplicate = False
+        for m in by_size:
+            if m < min_m or m > max_m:
+                continue
+            need = (3 * (n + m) + 7) // 8  # ceil(0.375 * (n + m))
+            prefix_a = n - need + 1
+            prefix_b = m - need + 1
+            if prefix_a <= 0 or prefix_b <= 0:
+                continue
+            candidates: set[int] = set()
+            for token in ordered[:prefix_a]:
+                for kid, pos in postings.get((token, m), ()):
+                    if pos < prefix_b:
+                        candidates.add(kid)
+            for kid in candidates:
+                size_b = kept_sizes[kid]
+                inter = (mask & kept_masks[kid]).bit_count()
+                if inter / (n + size_b - inter) >= 0.6:
+                    duplicate = True
+                    break
+            if duplicate:
+                break
+        if duplicate:
+            continue
+        kid = len(kept_sizes)
+        kept.append(candidate)
+        kept_sizes.append(n)
+        kept_masks.append(mask)
+        by_size.setdefault(n, []).append(kid)
+        for pos, token in enumerate(ordered):
+            postings.setdefault((token, n), []).append((kid, pos))
     return kept
 
 
