@@ -35,5 +35,5 @@ def to_eink_png(img: Image.Image, dest: Path) -> Path:
     """Quantize a grayscale image to the 16 gray levels of e-ink panels."""
     g = img.convert("L")
     g = g.point(lambda v: round(v / 17) * 17)
-    g.save(dest, "PNG", optimize=True)
+    g.save(dest, "PNG")
     return dest

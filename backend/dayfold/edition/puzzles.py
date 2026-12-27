@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import io
+from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
 
 from ..config import FONTS_DIR
 
 
-def sudoku_png(grid: list[int], givens: list[int] | None = None, size: int = 900) -> bytes:
+@lru_cache(maxsize=64)
+def _sudoku_png(grid: tuple[int, ...], givens: tuple[int, ...] | None, size: int) -> bytes:
     cell = size // 9
     size = cell * 9
     pad = 6
@@ -35,14 +37,17 @@ def sudoku_png(grid: list[int], givens: list[int] | None = None, size: int = 900
         d.rectangle([p - w // 2, pad - 3, p + (w - 1) // 2, pad + size + 3], fill=color)
         d.rectangle([pad - 3, p - w // 2, pad + size + 3, p + (w - 1) // 2], fill=color)
     out = io.BytesIO()
-    img.save(out, "PNG", optimize=True)
+    img.save(out, "PNG")
     return out.getvalue()
 
 
-def crossword_png(grid: list[str], numbers: list[list[int]], solution: list[str] | None = None,
-                  width: int = 1000) -> bytes:
-    """Free-form crossword: boxes only where letters go, clue numbers in the corner and,
-    for the solution page, the letters filled in."""
+def sudoku_png(grid: list[int], givens: list[int] | None = None, size: int = 900) -> bytes:
+    return _sudoku_png(tuple(grid), tuple(givens) if givens is not None else None, size)
+
+
+@lru_cache(maxsize=64)
+def _crossword_png(grid: tuple[str, ...], numbers: tuple[tuple[int, int, int], ...],
+                   solution: tuple[str, ...] | None, width: int) -> bytes:
     rows, cols = len(grid), len(grid[0])
     cell = min(width // cols, 110)
     pad = 6
@@ -64,5 +69,13 @@ def crossword_png(grid: list[str], numbers: list[list[int]], solution: list[str]
     for r, c, n in numbers:
         d.text((pad + c * cell + 6, pad + r * cell + 3), str(n), font=num_font, fill=0)
     out = io.BytesIO()
-    img.save(out, "PNG", optimize=True)
+    img.save(out, "PNG")
     return out.getvalue()
+
+
+def crossword_png(grid: list[str], numbers: list[list[int]], solution: list[str] | None = None,
+                  width: int = 1000) -> bytes:
+    """Free-form crossword: boxes only where letters go, clue numbers in the corner and,
+    for the solution page, the letters filled in."""
+    return _crossword_png(tuple(grid), tuple(tuple(n) for n in numbers),
+                          tuple(solution) if solution is not None else None, width)
