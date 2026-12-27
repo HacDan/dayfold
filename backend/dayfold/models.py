@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -156,6 +157,7 @@ class Provider(Base):
 
 class ScraperVersion(Base):
     __tablename__ = "scraper_versions"
+    __table_args__ = (Index("ix_scraper_versions_provider_version", "provider_id", "version"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     provider_id: Mapped[int] = mapped_column(ForeignKey("providers.id", ondelete="CASCADE"))
     version: Mapped[int] = mapped_column(Integer)
@@ -259,6 +261,7 @@ class ReaderEdition(Base):
 
 class Edition(Base):
     __tablename__ = "editions"
+    __table_args__ = (Index("ix_editions_status_date", "status", "edition_date", "id"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     number: Mapped[int] = mapped_column(Integer, index=True)
     edition_date: Mapped[date] = mapped_column(Date, index=True)
@@ -293,6 +296,10 @@ class Edition(Base):
 
 class EditionArticle(Base):
     __tablename__ = "edition_articles"
+    __table_args__ = (
+        Index("ix_edition_articles_edition_position", "edition_id", "position"),
+        Index("ix_edition_articles_article", "article_id"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     edition_id: Mapped[int] = mapped_column(ForeignKey("editions.id", ondelete="CASCADE"))
     article_id: Mapped[int] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"))
@@ -314,7 +321,10 @@ class ArticleRating(Base):
     """
 
     __tablename__ = "article_ratings"
-    __table_args__ = (UniqueConstraint("edition_id", "article_id"),)
+    __table_args__ = (
+        UniqueConstraint("edition_id", "article_id"),
+        Index("ix_article_ratings_rated_at", "rated_at"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     edition_id: Mapped[int | None] = mapped_column(ForeignKey("editions.id", ondelete="SET NULL"), nullable=True)
     article_id: Mapped[int | None] = mapped_column(ForeignKey("articles.id", ondelete="SET NULL"), nullable=True)
