@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 import re
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from datetime import time as dtime
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -268,6 +269,169 @@ def test_a_long_venue_with_a_long_title_drops_the_venue_and_keeps_the_count():
     assert "…" in line  # the title is the part that gets cut
     assert line.endswith("e mais 1")
     assert agenda_line_fits(line)
+
+
+def _event(uid: str, start: str, end: str | None = None, *, rrule: str | None = None,
+           extra: str = "", summary: str = "Event") -> str:
+    lines = ["BEGIN:VEVENT", f"UID:{uid}", f"DTSTART{start}"]
+    if end is not None:
+        lines.append(f"DTEND{end}")
+    if rrule:
+        lines.append(f"RRULE:{rrule}")
+    lines.append(f"SUMMARY:{summary}")
+    if extra:
+        lines.append(extra.rstrip("\n"))
+    lines.append("END:VEVENT")
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _calendar(*events: str) -> str:
+    return ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//dayfold//test//EN\r\n"
+            "X-WR-CALNAME:Big\r\n" + "".join(events) + "END:VCALENDAR\r\n")
+
+
+def _reference(content: bytes, tz: str, day: date) -> tuple[list[dict], str | None]:
+    """The unfiltered, unclamped expansion: the behaviour the fast path must preserve."""
+    import icalendar
+
+    from dayfold import agenda
+
+    zone = ZoneInfo(tz)
+    start = datetime.combine(day, dtime.min, tzinfo=zone)
+    calendar = icalendar.Calendar.from_ical(content)
+    name = " ".join(str(calendar.get("X-WR-CALNAME") or "").split()) or None
+    return agenda.events_between(calendar, start, start + timedelta(days=1), zone), name
+
+
+def test_old_recurring_rules_match_the_unoptimized_expansion(monkeypatch):
+    """Shifting an old DTSTART and pre-filtering must not change what the day prints."""
+    from dayfold import agenda
+
+    content = _calendar(
+        _event("daily@x", ":20050101T100000Z", ":20050101T110000Z",
+               rrule="FREQ=DAILY", summary="Daily"),
+        _event("daily-int@x", ":20080101T080000Z", ":20080101T090000Z",
+               rrule="FREQ=DAILY;INTERVAL=3", summary="Every third day"),
+        _event("weekly@x", ":20150107T140000Z", ":20150107T150000Z",
+               rrule="FREQ=WEEKLY;BYDAY=WE", summary="Weekly"),
+        _event("weekly2@x", ":20150105T090000Z", ":20150105T100000Z",
+               rrule="FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR;WKST=SU", summary="Biweekly"),
+        _event("monthly@x", ":20150115T090000Z", ":20150115T100000Z",
+               rrule="FREQ=MONTHLY;BYMONTHDAY=15", summary="Monthly"),
+        _event("yearly@x", ":20101118T120000Z", ":20101118T130000Z",
+               rrule="FREQ=YEARLY", summary="Yearly"),
+        _event("allday@x", ";VALUE=DATE:20050301", ";VALUE=DATE:20050302",
+               rrule="FREQ=DAILY", summary="All day daily"),
+        _event("tz@x", ";TZID=America/New_York:20100101T090000",
+               ";TZID=America/New_York:20100101T100000",
+               rrule="FREQ=WEEKLY;BYDAY=WE", summary="New York weekly"),
+        _event("exdate@x", ":20150107T140000Z", ":20150107T150000Z",
+               rrule="FREQ=WEEKLY;BYDAY=WE", extra="EXDATE:20261118T140000Z",
+               summary="Skipped today"),
+        _event("rdate@x", ":20150107T140000Z", ":20150107T150000Z",
+               rrule="FREQ=WEEKLY;BYDAY=WE", extra="RDATE:20261118T160000Z",
+               summary="Extra today"),
+        _event("until@x", ":20050101T100000Z", ":20050101T110000Z",
+               rrule="FREQ=DAILY;UNTIL=20261118T235959Z", summary="Until today"),
+        _event("count@x", ":20200101T080000Z", ":20200101T090000Z",
+               rrule="FREQ=WEEKLY;BYDAY=WE;COUNT=2000", summary="Counted"),
+        _event("override@x", ":20150107T140000Z", ":20150107T150000Z",
+               rrule="FREQ=WEEKLY;BYDAY=WE", summary="Core"),
+        _event("override@x", ":20261118T180000Z", ":20261118T190000Z",
+               extra="RECURRENCE-ID:20261118T140000Z", summary="Moved"),
+        _event("other-zone@x", ";TZID=Pacific/Kiritimati:20261118T000000",
+               ";TZID=Pacific/Kiritimati:20261118T010000", summary="Far east"),
+        _event("span@x", ":20261115T120000Z", ":20261120T120000Z", summary="Spanning"),
+        _event("far@x", ":20240101T120000Z", ":20240101T130000Z", summary="Old one off"),
+    )
+    monkeypatch.setattr(agenda.net, "fetch", lambda url, **kw: SimpleNamespace(
+        content=content.encode()))
+
+    for tz in (TZ, "America/New_York", "Pacific/Kiritimati"):
+        for day in (date(2026, 11, 18), date(2026, 11, 15), date(2026, 10, 25)):
+            feed = agenda.read(SECRET, tz, day)
+            assert (feed.events, feed.name) == _reference(content.encode(), tz, day), (tz, day)
+
+
+def test_a_huge_history_is_prefiltered_and_clamped():
+    """Old one-offs leave the parse and old rules start near the day, without losing occurrences."""
+    from dayfold import agenda
+
+    events = [_event(f"old{i}@x", f":{2000 + i % 20}0101T{8 + i % 10:02d}0000Z",
+                     f":{2000 + i % 20}0101T{9 + i % 10:02d}0000Z", summary=f"Old {i}")
+              for i in range(600)]
+    events += [_event(f"daily{i}@x", ":20050101T100000Z", ":20050101T110000Z",
+                      rrule="FREQ=DAILY", summary=f"Daily {i}") for i in range(20)]
+    events += [_event(f"weekly{i}@x", ":20150107T140000Z", ":20150107T150000Z",
+                      rrule="FREQ=WEEKLY;BYDAY=WE", summary=f"Weekly {i}") for i in range(20)]
+    events.append(_event("today@x", ":20261118T120000Z", ":20261118T130000Z", summary="Today"))
+    raw = _calendar(*events).encode()
+    zone = ZoneInfo(TZ)
+    start = datetime.combine(date(2026, 11, 18), dtime.min, tzinfo=zone)
+
+    filtered = agenda._prefilter(raw, start, start + timedelta(days=1))
+    assert filtered is not None
+    assert filtered.count(b"BEGIN:VEVENT") == 41  # 20 daily + 20 weekly + today's event
+    assert len(filtered) < len(raw) // 4
+
+    import icalendar
+
+    calendar = icalendar.Calendar.from_ical(filtered)
+    agenda._clamp_recurrences(calendar, start)
+    daily = next(e for e in calendar.walk("VEVENT") if e.get("UID") == "daily0@x")
+    assert daily.decoded("DTSTART") < start
+    assert start - daily.decoded("DTSTART") < timedelta(days=3)
+    assert daily.decoded("DTEND") - daily.decoded("DTSTART") == timedelta(hours=1)
+
+    filtered_cal = icalendar.Calendar.from_ical(filtered)
+    agenda._clamp_recurrences(filtered_cal, start)
+    assert agenda.events_between(filtered_cal, start, start + timedelta(days=1), zone) == (
+        _reference(raw, TZ, date(2026, 11, 18))[0])
+
+
+def test_prefilter_keeps_same_uid_companions_and_odd_events(monkeypatch):
+    """Blocks the pre-filter might not understand stay, and same-UID history keeps its meaning."""
+    from dayfold import agenda
+
+    content = _calendar(
+        # A newer single event with the same UID replaces an old recurring one; its block is
+        # outside the day, so dropping it would let the old rule print an instance that is gone.
+        _event("same@x", ":20261118T120000Z", ":20261118T130000Z",
+               rrule="FREQ=WEEKLY;BYDAY=WE", summary="Old recurring"),
+        _event("same@x", ":20100101T090000Z", ":20100101T100000Z", extra="SEQUENCE:5",
+               summary="New single"),
+        # Google writes UID after RRULE; the companion must still be recognised as the same UID.
+        "BEGIN:VEVENT\r\nDTSTART:20261118T120000Z\r\nDTEND:20261118T130000Z\r\n"
+        "RRULE:FREQ=WEEKLY;BYDAY=WE\r\nSUMMARY:Old google recurring\r\nUID:same2@x\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nDTSTART:20100101T090000Z\r\nDTEND:20100101T100000Z\r\nSEQUENCE:5\r\n"
+        "SUMMARY:New google single\r\nUID:same2@x\r\nEND:VEVENT\r\n",
+        # folded DTSTART, DURATION instead of DTEND, a far-away zone and a block without DTSTART
+        "BEGIN:VEVENT\r\nUID:folded@x\r\nDTSTART;TZID=Asia/Tokyo:20261118T12\r\n 30000\r\n"
+        "DTEND;TZID=Asia/Tokyo:20261118T140000\r\nSUMMARY:Folded\r\nEND:VEVENT\r\n",
+        _event("duration@x", ":20261118T100000Z", None, extra="DURATION:PT90M", summary="Duration"),
+        _event("dump@x", ":20261117T230000Z", ":20261119T010000Z", summary="Multi-day"),
+        _event("tomorrow@x", ":20261119T120000Z", ":20261119T130000Z", summary="Tomorrow"),
+    )
+    monkeypatch.setattr(agenda.net, "fetch", lambda url, **kw: SimpleNamespace(
+        content=content.encode()))
+
+    for day in (date(2026, 11, 18), date(2026, 11, 19)):
+        feed = agenda.read(SECRET, TZ, day)
+        assert (feed.events, feed.name) == _reference(content.encode(), TZ, day), day
+
+    filtered = agenda._prefilter(content.encode(), datetime.combine(date(2026, 11, 18), dtime.min,
+                                                               tzinfo=ZoneInfo(TZ)),
+                                 datetime.combine(date(2026, 11, 19), dtime.min,
+                                                  tzinfo=ZoneInfo(TZ)))
+    assert b"New google single" in filtered
+
+    # A block with no DTSTART is kept for the library, so it fails (or parses) as it did before.
+    broken = _calendar("BEGIN:VEVENT\r\nUID:nodt@x\r\nSUMMARY:No start\r\nEND:VEVENT\r\n")
+    monkeypatch.setattr(agenda.net, "fetch", lambda url, **kw: SimpleNamespace(
+        content=broken.encode()))
+    with pytest.raises(KeyError):
+        _reference(broken.encode(), TZ, date(2026, 11, 18))
+    assert agenda.read(SECRET, TZ, date(2026, 11, 18)) is None
 
 
 def test_a_large_calendar_is_not_cut_off(monkeypatch):
