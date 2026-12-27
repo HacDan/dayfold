@@ -75,6 +75,7 @@ def init_db() -> None:
     engine = get_engine()
     Base.metadata.create_all(engine)
     _add_missing_columns(engine)
+    _add_missing_indexes(engine)
 
 
 def _add_missing_columns(engine: Engine) -> None:
@@ -89,3 +90,14 @@ def _add_missing_columns(engine: Engine) -> None:
                 if col.name not in existing and col.nullable:
                     conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" '
                                       f"{col.type.compile(engine.dialect)}"))
+
+
+def _add_missing_indexes(engine: Engine) -> None:
+    """Tiny forward migration: create indexes added after a table already exists.
+
+    ``create_all`` only creates missing tables, so a database made by an older version would
+    keep its old unindexed tables until the index is created here.
+    """
+    for table in Base.metadata.sorted_tables:
+        for index in sorted(table.indexes, key=lambda i: i.name or ""):
+            index.create(engine, checkfirst=True)

@@ -50,9 +50,15 @@ def scraper_job_out(j: ScraperJob) -> dict:
     }
 
 
-def provider_out(p: Provider, *, with_versions: bool = False) -> dict:
-    active = next((v for v in p.versions if v.id == p.active_version_id), None)
-    latest = p.versions[-1] if p.versions else None
+_UNSET = object()
+
+
+def provider_out(p: Provider, *, with_versions: bool = False, active=_UNSET, latest=_UNSET) -> dict:
+    if active is _UNSET:
+        active = next((v for v in p.versions if v.id == p.active_version_id), None)
+    if latest is _UNSET:
+        last = p.versions[-1] if p.versions else None
+        latest = (last.status, last.version) if last else (None, None)
     out = {
         "id": p.id, "slug": p.slug, "name": p.name, "base_url": p.base_url,
         "source_type": p.source_type, "category": p.category, "categories": p.sections, "language": p.language,
@@ -61,8 +67,8 @@ def provider_out(p: Provider, *, with_versions: bool = False) -> dict:
         "max_items": p.max_items, "max_words": p.max_words, "max_paragraphs": p.max_paragraphs,
         "active_version_id": p.active_version_id,
         "active_version": version_out(active, p.active_version_id) if active else None,
-        "latest_status": latest.status if latest else None,
-        "latest_version": latest.version if latest else None,
+        "latest_status": latest[0],
+        "latest_version": latest[1],
         "last_run_at": iso(p.last_run_at), "last_run_ok": p.last_run_ok,
         "last_run_message": p.last_run_message, "last_run_count": p.last_run_count,
     }

@@ -8,7 +8,7 @@ import unicodedata
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, HttpUrl, model_validator
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from ..db import get_session
 from ..i18n import tr
@@ -72,7 +72,19 @@ def _get(session: Session, pid: int) -> Provider:
 
 @router.get("/providers")
 def list_providers(session: Session = Depends(get_session)) -> list[dict]:
-    return [provider_out(p) for p in session.scalars(select(Provider).order_by(Provider.category, Provider.name))]
+    """Providers with their active and latest version, without loading every version row."""
+    active_v = aliased(ScraperVersion)
+    latest_v = aliased(ScraperVersion)
+    latest_id = (select(latest_v.id).where(latest_v.provider_id == Provider.id)
+                 .order_by(latest_v.version.desc()).limit(1).correlate(Provider).scalar_subquery())
+    rows = session.execute(
+        select(Provider, active_v, latest_v.status, latest_v.version)
+        .outerjoin(active_v, active_v.id == Provider.active_version_id)
+        .outerjoin(latest_v, latest_v.id == latest_id)
+        .order_by(Provider.category, Provider.name)
+    ).all()
+    return [provider_out(p, active=active, latest=(latest_status, latest_version))
+            for p, active, latest_status, latest_version in rows]
 
 
 @router.get("/providers/{pid}")
@@ -182,11 +194,13 @@ def add_manual_version(pid: int, body: ManualVersionIn, session: Session = Depen
 
 @router.get("/scrapers")
 def list_scrapers(session: Session = Depends(get_session)) -> list[dict]:
-    rows = []
-    for p in session.scalars(select(Provider).order_by(Provider.name)):
-        for v in reversed(p.versions):
-            rows.append({**version_out(v, p.active_version_id), "provider_name": p.name})
-    return rows
+    rows = session.execute(
+        select(Provider.name, Provider.active_version_id, ScraperVersion)
+        .join(ScraperVersion, ScraperVersion.provider_id == Provider.id)
+        .order_by(Provider.name, Provider.id, ScraperVersion.version.desc())
+    ).all()
+    return [{**version_out(v, active_id), "provider_name": name}
+            for name, active_id, v in rows]
 
 
 @router.get("/scraper-jobs")

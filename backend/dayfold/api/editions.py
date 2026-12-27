@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..db import get_session
 from ..i18n import tr
@@ -118,7 +118,13 @@ def _snippet(text: str, term: str, width: int = 150) -> str:
 
 @router.get("/editions/{eid}")
 def get_edition(eid: int, session: Session = Depends(get_session)) -> dict:
-    e = _edition(session, eid)
+    e = session.get(Edition, eid, options=(
+        selectinload(Edition.items).selectinload(EditionArticle.article).selectinload(Article.provider),
+        selectinload(Edition.games),
+        selectinload(Edition.charge),
+    ))
+    if not e:
+        raise HTTPException(404, tr("edição não encontrada", "edition not found"))
     topics = {t.slug: t.name for t in session.scalars(select(Topic))}
     job = session.get(GenerationJob, e.job_id) if e.job_id else None
     ratings = _ratings(session, e.id)
