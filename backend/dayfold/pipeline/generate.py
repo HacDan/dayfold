@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
+import threading
+import time
 from collections import Counter
 from dataclasses import replace
 from datetime import date
@@ -52,6 +55,8 @@ from ..settings import get_section
 from ..sources.base import strip_author
 from .collect import collect_all
 from .curate import curate
+
+log = logging.getLogger("dayfold.generate")
 
 GAME_TITLES = {
     "pt": {"sudoku": "Sudoku", "wordle": "Palavra do Dia", "wordsearch": "Caça-palavras",
@@ -161,6 +166,76 @@ def _failed(job_id: int, edition_id: int | None, exc: Exception) -> None:
             edition.status = EditionStatus.FAILED
 
 
+def _run_external(tasks: dict, deadline_s: float) -> tuple[dict, dict]:
+    """Run best-effort network calls at once, waiting no longer than ``deadline_s`` in total.
+
+    Daemon threads keep a stuck request (20 s httpx timeout) from holding the job or a CLI exit:
+    whatever has not finished at the deadline is treated as unavailable, like a failed service.
+    """
+    results: dict = {}
+    errors: dict = {}
+    lock = threading.Lock()
+
+    def run(key, call):
+        try:
+            value = call()
+        except Exception as exc:  # noqa: BLE001  best-effort calls must not fail the edition
+            with lock:
+                errors[key] = exc
+        else:
+            with lock:
+                results[key] = value
+
+    threads = [threading.Thread(target=run, args=(key, call), name=f"dayfold-ext-{key}",
+                                daemon=True) for key, call in tasks.items()]
+    for thread in threads:
+        thread.start()
+    end = time.monotonic() + deadline_s
+    for thread in threads:
+        thread.join(max(0.0, end - time.monotonic()))
+    with lock:
+        return dict(results), dict(errors)
+
+
+EXTERNAL_DEADLINE_S = 8.0  # weather, almanac and the agendas are niceties, not reasons to wait
+
+
+def gather_external(weather_cfg, almanac_cfg, ed_date: date, readers: list, tz: str):
+    """Weather, almanac and each reader's agenda, fetched together under one short deadline.
+
+    Each call used to wait for the previous one and for its own 20 s timeout: a stalled service
+    could hold the paper for ~140 s before typesetting. They all already degrade to None/[] when
+    unavailable; after the deadline the same fallbacks apply (the almanac keeps its moon, which
+    is arithmetic). Log lines and snapshot contents are unchanged when the services answer.
+    """
+    tasks: dict = {}
+    if weather_cfg.enabled:
+        tasks["weather"] = lambda: weather.today(weather_cfg)
+    if almanac_cfg.enabled:
+        tasks["almanac"] = lambda: almanac.today(ed_date, almanac_cfg)
+    for rid, _, url in readers:
+        if url:
+            tasks[f"agenda:{rid}"] = lambda u=url: agenda.today(u, tz, ed_date)
+    results, errors = _run_external(tasks, EXTERNAL_DEADLINE_S)
+    for key, exc in errors.items():
+        # The calendars' addresses are secrets: only the call name and error type are logged.
+        log.warning("external call %s unavailable (%s)", key, type(exc).__name__)
+    forecast = results["weather"] if "weather" in results else None
+    if "almanac" in results:
+        daybook = results["almanac"]
+    elif almanac_cfg.enabled:
+        daybook = {"moon": almanac.moon(ed_date)}
+    else:
+        daybook = None
+    agendas: dict = {}
+    for rid, _, url in readers:
+        if not url:
+            agendas[rid] = []
+        else:
+            agendas[rid] = results.get(f"agenda:{rid}") if f"agenda:{rid}" in results else None
+    return forecast, daybook, agendas
+
+
 def run_generation_job(job_id: int) -> None:
     log = JobLog(job_id)
     discard_failed_attempt(job_id)
@@ -191,12 +266,10 @@ def run_generation_job(job_id: int) -> None:
             ed_date = today_in_tz()
             published = Edition.status.in_([EditionStatus.READY, "ARCHIVED"])
             number = (s.scalar(select(func.count(Edition.id)).where(published)) or 0) + 1
-        # The forecast is one network call: make it with no write transaction open, and print
-        # without it if the service is down.
-        forecast = weather.today(weather_cfg) if weather_cfg.enabled else None
-        daybook = almanac.today(ed_date, almanac_cfg)
-        # One network call per reader's calendar, made with no write transaction open.
-        agendas = {rid: agenda.today(url, schedule_tz, ed_date) for rid, _, url in readers}
+        # The forecast, almanac and agendas are best-effort network calls: made with no write
+        # transaction open, all at once, and printed without what does not answer in time.
+        forecast, daybook, agendas = gather_external(weather_cfg, almanac_cfg, ed_date, readers,
+                                                     schedule_tz)
         with session_scope() as s:
             edition = Edition(number=number, edition_date=ed_date, title=news.title,
                               status=EditionStatus.BUILDING, curated_by=curated_by, job_id=job_id,
