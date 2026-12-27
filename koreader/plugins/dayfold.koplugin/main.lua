@@ -106,6 +106,14 @@ local function readFile(path)
     return data
 end
 
+local function fileSize(path)
+    local f = io.open(path, "rb")
+    if not f then return nil end
+    local size = f:seek("end")
+    f:close()
+    return size
+end
+
 function Dayfold:loadGames(epub)
     local raw = readFile(gamesPath(epub))
     if not raw then return nil end
@@ -126,30 +134,49 @@ function Dayfold:localEditions()
     return list
 end
 
-function Dayfold:request(url, filepath)
+function Dayfold:request(url, filepath, opts)
+    opts = opts or {}
     local sink = {}
-    local req = { url = url, method = "GET", headers = { ["X-Dayfold-Token"] = self.config.token or "" } }
+    local headers = { ["X-Dayfold-Token"] = self.config.token or "" }
+    if opts.headers then
+        for k, v in pairs(opts.headers) do headers[k] = v end
+    end
+    local req = { url = url, method = "GET", headers = headers }
+    local file, sink_closed
     if filepath then
-        req.sink = ltn12.sink.file(io.open(filepath, "wb"))
+        local stream, ferr = io.open(filepath, opts.append and "ab" or "wb")
+        if not stream then
+            return false, string.format(_("network unavailable (%s)"), tostring(ferr or "file"))
+        end
+        file = stream
+        local write = ltn12.sink.file(stream)
+        req.sink = function(chunk, err)
+            if chunk == nil then sink_closed = true end
+            return write(chunk, err)
+        end
         socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT * 3)
     else
         req.sink = ltn12.sink.table(sink)
         socketutil:set_timeout(socketutil.LARGE_BLOCK_TIMEOUT, socketutil.LARGE_TOTAL_TIMEOUT)
     end
-    local code, headers, status = socket.skip(1, http.request(req))
+    local code, resp_headers, status = socket.skip(1, http.request(req))
     socketutil:reset_timeout()
-    if headers == nil then
-        -- The sink already truncated the file: never leave half a paper (or half a puzzle file).
-        if filepath then os.remove(filepath) end
-        return false, string.format(_("network unavailable (%s)"), tostring(status or code))
+    if file and not sink_closed then pcall(file.close, file) end
+    if resp_headers == nil or type(code) ~= "number" then
+        -- A failed transfer leaves a truncated file unless the caller asked to keep it for a
+        -- later resume (the paper) or the sink already truncated a puzzle file.
+        if filepath and not opts.keep_part then os.remove(filepath) end
+        return false, string.format(_("network unavailable (%s)"),
+            tostring(status or code or resp_headers))
     end
-    if code ~= 200 then
+    if code ~= 200 and code ~= 206 then
+        -- An HTTP error body is not part of the paper: always discard what the sink wrote.
         if filepath then os.remove(filepath) end
-        if code == 401 then return false, _("invalid token") end
-        if code == 404 then return false, _("no edition ready on the server") end
-        return false, "HTTP " .. tostring(code)
+        if code == 401 then return false, _("invalid token"), code end
+        if code == 404 then return false, _("no edition ready on the server"), code end
+        return false, "HTTP " .. tostring(code), code
     end
-    return true, filepath or table.concat(sink)
+    return true, filepath or table.concat(sink), code
 end
 
 -- ------------------------------------------------------------------ sleep screen
@@ -162,16 +189,25 @@ function Dayfold:screensaverDir()
     return DataStorage:getDataDir() .. "/dayfold-screensaver"
 end
 
+-- The caller flushes the settings file once after the whole sync, not once per step here.
+-- Returns whether the sleep screen was applied, and whether its cover is fresh for this edition.
 function Dayfold:applyScreensaver(enabled, cover_url)
     local dir = self:screensaverDir()
     local file = dir .. "/cover.png"
     if enabled then
         util.makePath(dir)
+        local fresh = true
         if cover_url then
+            fresh = false
             local ok = self:request(cover_url, file .. ".part")
-            if ok then os.rename(file .. ".part", file) end
+            if ok then
+                os.rename(file .. ".part", file)
+                fresh = true
+            else
+                os.remove(file .. ".part")
+            end
         end
-        if lfs.attributes(file, "mode") ~= "file" then return end
+        if lfs.attributes(file, "mode") ~= "file" then return false, false end
         if self.settings:readSetting("previous_screensaver") == nil then
             self.settings:saveSetting("previous_screensaver", {
                 type = G_reader_settings:readSetting("screensaver_type") or false,
@@ -182,6 +218,8 @@ function Dayfold:applyScreensaver(enabled, cover_url)
         G_reader_settings:saveSetting("screensaver_type", "random_image")
         G_reader_settings:saveSetting("screensaver_dir", dir)
         G_reader_settings:saveSetting("screensaver_show_message", false) -- the front page speaks for itself
+        self.settings:saveSetting("screensaver_enabled", true)
+        return true, fresh
     else
         os.remove(file)
         local prev = self.settings:readSetting("previous_screensaver")
@@ -193,9 +231,83 @@ function Dayfold:applyScreensaver(enabled, cover_url)
             G_reader_settings:saveSetting("screensaver_show_message", prev.message == true)
             self.settings:delSetting("previous_screensaver")
         end
+        self.settings:saveSetting("screensaver_enabled", false)
+        self.settings:delSetting("cover_id")
+        self.settings:delSetting("cover_rev")
+        return true, true
     end
-    self.settings:saveSetting("screensaver_enabled", enabled)
-    self.settings:flush()
+end
+
+-- ------------------------------------------------------------------ paper download
+
+local function clearPart(settings)
+    settings:delSetting("part_id")
+    settings:delSetting("part_rev")
+end
+
+local function savePart(settings, meta)
+    settings:saveSetting("part_id", meta.id)
+    if meta.rev ~= nil then settings:saveSetting("part_rev", meta.rev)
+    else settings:delSetting("part_rev") end
+end
+
+function Dayfold:downloadEpub(meta, dest)
+    local tmp = dest .. ".part"
+    local expected = tonumber(meta.size)
+    local part_size = fileSize(tmp) or 0
+    local resumable = part_size > 0
+        and self.settings:readSetting("part_id") == meta.id
+        and self.settings:readSetting("part_rev") == meta.rev
+        and (expected == nil or part_size < expected)
+    if not resumable then
+        if part_size > 0 then os.remove(tmp) end
+        part_size = 0
+        -- Remember which paper this .part belongs to before writing: a crash or a killed
+        -- process must still leave enough to resume from on the next sync.
+        savePart(self.settings, meta)
+        self.settings:flush()
+    end
+    local ok, err, code
+    if resumable then
+        ok, err, code = self:request(self.config.server .. meta.epub, tmp, {
+            headers = { ["Range"] = "bytes=" .. tostring(part_size) .. "-" },
+            append = true,
+            keep_part = true,
+        })
+    else
+        ok, err, code = self:request(self.config.server .. meta.epub, tmp, { keep_part = true })
+    end
+    if ok and resumable and code == 200 then
+        -- The server ignored Range and sent the whole paper from the start: appending it would
+        -- corrupt the file, so fetch it once more without a Range header.
+        os.remove(tmp)
+        ok, err, code = self:request(self.config.server .. meta.epub, tmp, { keep_part = true })
+    end
+    local got = fileSize(tmp) or 0
+    if not ok then
+        if code == 401 or code == 404 or code == 416 then
+            os.remove(tmp)
+            clearPart(self.settings)
+            self.settings:flush()
+        elseif got > 0 then
+            -- Keep the partial paper so the next sync continues where this one stopped.
+            savePart(self.settings, meta)
+        else
+            os.remove(tmp)
+            clearPart(self.settings)
+            self.settings:flush()
+        end
+        return false, err
+    end
+    if (expected and got ~= expected) or got == 0 then
+        os.remove(tmp)
+        clearPart(self.settings)
+        self.settings:flush()
+        return false, _("incomplete download")
+    end
+    os.rename(tmp, dest)
+    clearPart(self.settings)
+    return true
 end
 
 -- ------------------------------------------------------------------ sync
@@ -224,27 +336,49 @@ function Dayfold:sync(interactive)
             and self.settings:readSetting("last_edition") == meta.id
             and (meta.rev == nil or self.settings:readSetting("last_rev") == meta.rev)
         if not same then
-            local tmp = dest .. ".part"
-            local okd, err = self:request(self.config.server .. meta.epub, tmp)
+            local okd, err = self:downloadEpub(meta, dest)
             if not okd then
                 if interactive then UIManager:show(InfoMessage:new{ text = "Dayfold: " .. err }) end
                 return
             end
-            os.rename(tmp, dest)
         end
         -- The puzzles land next to the paper only once they arrived in full: a failed or
         -- interrupted download must not leave the previous edition's puzzles with this one.
+        -- An unchanged edition already has its puzzles on disk; fetch them only when missing
+        -- (e.g. the previous puzzle download failed).
         local games_file = gamesPath(dest)
-        local tmp_games = games_file .. ".part"
-        if self:request(self.config.server .. meta.games, tmp_games) then
-            os.rename(tmp_games, games_file)
-        else
-            os.remove(tmp_games)
-            if not same then os.remove(games_file) end
+        if not same or lfs.attributes(games_file, "mode") ~= "file" then
+            local tmp_games = games_file .. ".part"
+            if self:request(self.config.server .. meta.games, tmp_games) then
+                os.rename(tmp_games, games_file)
+            else
+                os.remove(tmp_games)
+                if not same then os.remove(games_file) end
+            end
         end
-        local ok_ss, err_ss = pcall(self.applyScreensaver, self, meta.screensaver == true,
-            self.config.server .. (meta.cover or "/feed/latest.cover.png"))
-        if not ok_ss then logger.warn("Dayfold: sleep screen", err_ss) end
+        -- Sleep screen: an unchanged edition with the same setting and cover already in place
+        -- needs no request and no settings write.
+        local ss_on = meta.screensaver == true
+        local cover_file = self:screensaverDir() .. "/cover.png"
+        local cover_current = ss_on
+            and lfs.attributes(cover_file, "mode") == "file"
+            and self.settings:readSetting("cover_id") == meta.id
+            and self.settings:readSetting("cover_rev") == meta.rev
+        if not same or self.settings:readSetting("screensaver_enabled") ~= ss_on
+                or (ss_on and not cover_current) then
+            local cover_url = nil
+            if ss_on and not cover_current then
+                cover_url = self.config.server .. (meta.cover or "/feed/latest.cover.png")
+            end
+            local ok_ss, applied, fresh = pcall(self.applyScreensaver, self, ss_on, cover_url)
+            if not ok_ss then
+                logger.warn("Dayfold: sleep screen", applied)
+            elseif applied and ss_on and fresh then
+                self.settings:saveSetting("cover_id", meta.id)
+                if meta.rev ~= nil then self.settings:saveSetting("cover_rev", meta.rev)
+                else self.settings:delSetting("cover_rev") end
+            end
+        end
         self.settings:saveSetting("last_sync", os.date("%Y-%m-%d"))
         self.settings:saveSetting("last_edition", meta.id)
         if meta.rev ~= nil then self.settings:saveSetting("last_rev", meta.rev) end
