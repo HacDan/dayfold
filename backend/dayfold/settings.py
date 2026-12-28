@@ -28,14 +28,14 @@ MASTHEAD_FONTS: dict[str, dict] = {
     "unifraktur-maguntia": {
         "label": "UnifrakturMaguntia (gótica)",
         "label_en": "UnifrakturMaguntia (gothic)",
-        "family": "UnifrakturMaguntia",
+        "family": "Dayfold Blackletter Alt",
         "file": "UnifrakturMaguntia-Book.ttf",
         "license": "SIL OFL 1.1",
     },
     "unifraktur-cook": {
         "label": "UnifrakturCook (gótica negrito)",
         "label_en": "UnifrakturCook (gothic bold)",
-        "family": "UnifrakturCook",
+        "family": "Dayfold Blackletter",
         "file": "UnifrakturCook-Bold.ttf",
         "license": "SIL OFL 1.1",
     },
@@ -49,7 +49,7 @@ MASTHEAD_FONTS: dict[str, dict] = {
     "playfair": {
         "label": "Playfair Display Black (didone)",
         "label_en": "Playfair Display Black (didone)",
-        "family": "Playfair Display",
+        "family": "Dayfold Editorial",
         "file": "PlayfairDisplay-Black.ttf",
         "license": "SIL OFL 1.1",
     },

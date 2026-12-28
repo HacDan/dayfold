@@ -1,16 +1,19 @@
 /* Dayfold newsroom: a classic broadsheet, not a SaaS. */
-@font-face { font-family: "Chomsky"; src: url("/fonts/Chomsky.otf"); font-display: swap; }
-@font-face { font-family: "UnifrakturMaguntia"; src: url("/fonts/UnifrakturMaguntia-Book.ttf"); font-display: swap; }
-@font-face { font-family: "UnifrakturCook"; src: url("/fonts/UnifrakturCook-Bold.ttf"); font-display: swap; }
-@font-face { font-family: "Playfair Display"; font-weight: 700; src: url("/fonts/PlayfairDisplay-Bold.ttf"); font-display: swap; }
-@font-face { font-family: "Playfair Display"; font-weight: 900; src: url("/fonts/PlayfairDisplay-Black.ttf"); font-display: swap; }
-@font-face { font-family: "Playfair Display"; font-style: italic; src: url("/fonts/PlayfairDisplay-Italic.ttf"); font-display: swap; }
-@font-face { font-family: "Literata"; src: url("/fonts/Literata-Regular.ttf"); font-display: swap; }
-@font-face { font-family: "Literata"; font-weight: 700; src: url("/fonts/Literata-Bold.ttf"); font-display: swap; }
-@font-face { font-family: "Literata"; font-style: italic; src: url("/fonts/Literata-Italic.ttf"); font-display: swap; }
-@font-face { font-family: "Old Standard TT"; src: url("/fonts/OldStandard-Regular.ttf"); font-display: swap; }
-@font-face { font-family: "Old Standard TT"; font-weight: 700; src: url("/fonts/OldStandard-Bold.ttf"); font-display: swap; }
-@font-face { font-family: "Old Standard TT"; font-style: italic; src: url("/fonts/OldStandard-Italic.ttf"); font-display: swap; }
+/* Dashboard serves Latin + Latin Extended-A WOFF2 subsets from /fonts/web. The original
+   TTF/OTF files stay for covers, puzzles and EPUBs. Playfair Display, UnifrakturCook and
+   UnifrakturMaguntia are renamed because their OFL licenses reserve those names. */
+@font-face { font-family: "Chomsky"; src: url("/fonts/web/Chomsky.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Dayfold Blackletter Alt"; src: url("/fonts/web/DayfoldBlackletterAlt-Regular.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Dayfold Blackletter"; src: url("/fonts/web/DayfoldBlackletter-Bold.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Dayfold Editorial"; font-weight: 700; src: url("/fonts/web/DayfoldEditorial-Bold.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Dayfold Editorial"; font-weight: 900; src: url("/fonts/web/DayfoldEditorial-Black.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Dayfold Editorial"; font-style: italic; src: url("/fonts/web/DayfoldEditorial-Italic.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Literata"; src: url("/fonts/web/Literata-Regular.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Literata"; font-weight: 700; src: url("/fonts/web/Literata-Bold.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Literata"; font-style: italic; src: url("/fonts/web/Literata-Italic.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Old Standard TT"; src: url("/fonts/web/OldStandard-Regular.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Old Standard TT"; font-weight: 700; src: url("/fonts/web/OldStandard-Bold.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Old Standard TT"; font-style: italic; src: url("/fonts/web/OldStandard-Italic.woff2") format("woff2"); font-display: swap; }
 
 :root {
   --paper: #f5f1e6;
@@ -25,8 +28,8 @@
   --ok: #2f5a2f;
   --warn: #8a6214;
   --bad: #8a1c1c;
-  --masthead: "Chomsky", "UnifrakturMaguntia", serif;
-  --display: "Playfair Display", Georgia, serif;
+  --masthead: "Chomsky", "Dayfold Blackletter Alt", "Dayfold Blackletter", serif;
+  --display: "Dayfold Editorial", Georgia, serif;
   --text: "Literata", Georgia, serif;
   --caps: "Old Standard TT", Georgia, serif;
   color-scheme: light;

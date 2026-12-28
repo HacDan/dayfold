@@ -60,3 +60,9 @@ EPUB files or expose the feed endpoints to the internet unless every source you 
 * Fonts bundled in `backend/dayfold/assets/fonts` and embedded in every EPUB: Chomsky,
   UnifrakturMaguntia, UnifrakturCook, Playfair Display, Literata and Old Standard TT, all under
   the SIL Open Font License 1.1 (license files in `assets/fonts/licenses`).
+* The dashboard serves WOFF2 subsets from `assets/fonts/web` (Basic Latin, Latin-1, Latin
+  Extended-A, common punctuation and symbols held by the source fonts). These subsets stay
+  under the SIL Open Font License 1.1. The Playfair Display, UnifrakturCook and
+  UnifrakturMaguntia subsets are modified versions renamed to Dayfold Editorial, Dayfold
+  Blackletter and Dayfold Blackletter Alt, because their licenses reserve the original names.
+  The original TTF/OTF files stay for covers, puzzles and EPUBs.
