@@ -95,6 +95,9 @@ msgstr "nunca"
 msgid "network unavailable (%s)"
 msgstr "rede indisponível (%s)"
 
+msgid "incomplete download"
+msgstr "download incompleto"
+
 msgid "invalid token"
 msgstr "token inválido"
 
