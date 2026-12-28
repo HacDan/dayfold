@@ -24,6 +24,7 @@ export const en: Record<string, string> = {
   "Funciona sem IA. Com a curadoria por IA ligada, o resumo acima também vai no pedido.": "Works without AI. With AI curation on, the summary above also goes into the prompt.",
   "Ajustar o peso": "Adjust the weight",
   "Ver edição": "View edition",
+  "Mostrar mais ({n})": "Show more ({n})",
   "Concluir": "Done",
   "Avaliação salva. As próximas edições vão levar isso em conta.": "Ratings saved. The next editions will take them into account.",
   "Nenhuma matéria avaliada.": "No stories rated.",

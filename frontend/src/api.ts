@@ -48,7 +48,7 @@ export type Job = {
 export type EditionSummary = {
   id: number; number: number; date: string; title: string; status: string; headline: string | null;
   stats: Record<string, number | boolean>; curated_by: string; created_at: string; has_epub: boolean;
-  cover_url: string | null; epub_url: string | null;
+  cover_url: string | null; cover_rev: number | null; epub_url: string | null;
 };
 
 export type SearchHit = {

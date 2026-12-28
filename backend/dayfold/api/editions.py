@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import threading
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import or_, select
@@ -47,6 +50,66 @@ def _file(path: str | None, media: str, filename: str | None = None) -> FileResp
     if not path or not Path(path).exists():
         raise HTTPException(404, tr("arquivo indisponível", "file unavailable"))
     return FileResponse(path, media_type=media, filename=filename)
+
+
+THUMB_MIN_W, THUMB_MAX_W = 120, 800
+
+
+def _thumb(src: Path, width: int) -> Path:
+    """A width-wide grayscale PNG of ``src``, cached next to it until the source changes."""
+    try:
+        src_mtime = src.stat().st_mtime_ns
+    except OSError:
+        raise HTTPException(404, tr("arquivo indisponível", "file unavailable")) from None
+    dest = src.with_name(f"{src.stem}.w{width}.png")
+    try:
+        if dest.stat().st_mtime_ns >= src_mtime:
+            return dest
+    except OSError:
+        pass
+    from PIL import Image
+
+    with Image.open(src) as image:
+        gray = image.convert("L")
+        height = max(1, round(gray.height * width / gray.width))
+        resized = gray.resize((width, height), Image.LANCZOS)
+        # Same 16 gray levels as the printed paper: keeps the e-ink look and the files small.
+        resized = resized.point(lambda v: round(v / 17) * 17)
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        resized.save(tmp, format="PNG")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dest
+
+
+def _image_file(request: Request, path: Path) -> Response:
+    """A cover image with ETag revalidation and cache headers that match the URL's version."""
+    try:
+        st = path.stat()
+    except OSError:
+        raise HTTPException(404, tr("arquivo indisponível", "file unavailable")) from None
+    etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+    headers = {
+        "ETag": etag,
+        "Cache-Control": ("public, max-age=31536000, immutable"
+                          if request.query_params.get("v") else "public, max-age=300"),
+    }
+    inm = request.headers.get("if-none-match", "")
+    if inm:
+        tags = {tag.strip().removeprefix("W/") for tag in inm.split(",") if tag.strip()}
+        if "*" in tags or etag in tags:
+            return Response(status_code=304, headers=headers)
+    else:
+        ims = request.headers.get("if-modified-since")
+        if ims:
+            try:
+                if int(parsedate_to_datetime(ims).timestamp()) >= int(st.st_mtime):
+                    return Response(status_code=304, headers=headers)
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return FileResponse(path, media_type="image/png", headers=headers)
 
 
 @router.post("/generate")
@@ -148,10 +211,14 @@ def get_edition(eid: int, session: Session = Depends(get_session)) -> dict:
 
 
 @router.get("/editions/{eid}/cover.png")
-def edition_cover(eid: int, reader_id: int | None = None,
-                  session: Session = Depends(get_session)) -> FileResponse:
+def edition_cover(eid: int, request: Request, reader_id: int | None = None,
+                  w: int | None = Query(None, ge=THUMB_MIN_W, le=THUMB_MAX_W),
+                  session: Session = Depends(get_session)) -> Response:
     _, cover, _ = _reader_copy(session, _edition(session, eid), reader_id)
-    return _file(cover, "image/png")
+    if not cover:
+        raise HTTPException(404, tr("arquivo indisponível", "file unavailable"))
+    path = Path(cover)
+    return _image_file(request, _thumb(path, w) if w else path)
 
 
 @router.get("/editions/{eid}/charge.png")
