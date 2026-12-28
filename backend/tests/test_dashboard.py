@@ -1,4 +1,4 @@
-"""Dashboard delivery: compressed responses and cached, versioned cover thumbnails."""
+"""Dashboard delivery: compressed responses, web font MIME types and cached, versioned covers."""
 
 from __future__ import annotations
 
@@ -56,6 +56,27 @@ def test_api_json_is_gzipped_but_png_is_not(data_dir):
         img = c.get(f"/api/editions/{ids[0]}/cover.png", headers={"Accept-Encoding": "gzip"})
         assert img.status_code == 200
         assert img.headers.get("content-encoding") is None
+
+
+def test_woff2_fonts_are_served_as_web_fonts(data_dir, monkeypatch):
+    """The Docker image has no MIME database; the app registers WOFF2 itself."""
+    import mimetypes
+
+    from dayfold import app as app_module
+
+    # Match the slim container image, where the system has no .woff2 mapping.
+    if hasattr(mimetypes, "_db"):  # Python 3.13+
+        monkeypatch.setattr(mimetypes, "_db", mimetypes.MimeTypes())
+    else:
+        monkeypatch.setattr(mimetypes, "types_map", {})
+        monkeypatch.setattr(mimetypes, "common_types", {})
+    assert mimetypes.guess_type("Chomsky.woff2")[0] != "font/woff2"
+    app_module._register_font_mime_types()
+
+    with TestClient(app_module.app) as c:
+        r = c.get("/fonts/web/Chomsky.woff2")
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "font/woff2"
 
 
 def test_cover_thumbnail_is_cached_revalidated_versioned_and_rebuilt(data_dir):

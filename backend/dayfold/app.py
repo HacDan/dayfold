@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,6 +20,12 @@ from .jobs.queue import recover_interrupted, start_worker, stop_worker
 from .jobs.scheduler import start_scheduler, stop_scheduler
 
 log = logging.getLogger("dayfold")
+
+
+def _register_font_mime_types() -> None:
+    # The python:3.13-slim image ships without /etc/mime.types; register WOFF2 so StaticFiles
+    # serves the dashboard fonts as font/woff2 instead of application/octet-stream.
+    mimetypes.add_type("font/woff2", ".woff2")
 
 
 @asynccontextmanager
@@ -50,6 +57,7 @@ app.include_router(editions.feed)
 app.include_router(readers.router)
 app.include_router(kindle.router)
 app.include_router(kindle.feed)
+_register_font_mime_types()
 app.mount("/fonts", StaticFiles(directory=FONTS_DIR), name="fonts")
 
 
