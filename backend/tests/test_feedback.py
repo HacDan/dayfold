@@ -71,3 +71,21 @@ def test_ratings_steer_the_rule_curation(data_dir, monkeypatch):
     plain, learned = scores(False), scores(True)
     assert learned["Hurricane"] > plain["Hurricane"]
     assert learned["Rocket"] < plain["Rocket"]
+
+
+def test_switched_off_source_leaves_the_candidates(data_dir):
+    from dayfold.db import session_scope
+    from dayfold.models import Provider
+    from dayfold.pipeline.curate import candidates
+    from dayfold.settings import get_section
+
+    with session_scope() as s:
+        add_article(s, "nasa", "Rocket launch scheduled for the lunar mission")
+        add_article(s, "noaa", "Hurricane season forecast for the Atlantic coast")
+    with session_scope() as s:
+        s.scalar(select(Provider).where(Provider.slug == "noaa")).enabled = False
+    with session_scope() as s:
+        cands = candidates(s, get_section(s, "curation"), lambda _: None)
+        titles = [c.article.title for c in cands]
+    assert any(t.startswith("Rocket") for t in titles)
+    assert not any(t.startswith("Hurricane") for t in titles)

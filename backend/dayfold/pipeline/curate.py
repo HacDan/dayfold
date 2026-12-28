@@ -81,6 +81,8 @@ def candidates(session: Session, cur: CurationSettings, log: Callable[[str], Non
         select(Article).where(
             or_(Article.published_at >= since, Article.published_at.is_(None) & (Article.collected_at >= since)),
             Article.id.not_in(used),
+            # stories already collected from a source that was switched off stay out
+            Article.provider_id.in_(select(Provider.id).where(Provider.enabled.is_(True))),
         )
     ))
     topics = list(session.scalars(select(Topic).where(Topic.enabled.is_(True)).order_by(Topic.position)))
