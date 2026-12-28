@@ -273,11 +273,12 @@ def feedback_summary(session: Session = Depends(get_session)) -> dict:
                          for k, v, n in ranked(aff, prefs.counts.get(kind, {}), positive)]
         return out
 
-    values = [r.value for r in session.scalars(select(ArticleRating))]
+    values = prefs.values
     return {
         "count": prefs.count,
-        "positive": sum(1 for v in values if v > 0), "neutral": values.count(0),
-        "negative": sum(1 for v in values if v < 0),
+        "positive": sum(n for v, n in values.items() if v > 0),
+        "neutral": values.get(0, 0),
+        "negative": sum(n for v, n in values.items() if v < 0),
         "more": side(True), "less": side(False),
     }
 

@@ -12,10 +12,13 @@ they pull the affinity towards zero. The curation adds ``bonus()`` to each candi
 
 from __future__ import annotations
 
-from collections import defaultdict
+import re
+import threading
+import time
+import unicodedata
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import ArticleRating, utcnow
@@ -42,11 +45,37 @@ STOPWORDS = {
     "years", "day", "today", "amid",
 }
 
+_TOKEN = re.compile(r"[a-z0-9]{3,}")
+# The combining marks NFKD produces for Latin accents live in this block; removing them with
+# one compiled regex is ~2x faster than checking unicodedata.combining() per character. When
+# other non-ASCII characters remain (curly quotes, dashes, other scripts), the exact
+# character-by-character fold runs instead, so the tokens stay identical to curate.tokens().
+_COMBINING_LATIN = re.compile("[" + "".join(
+    f"\\u{cp:04x}" for cp in range(0x300, 0x370) if unicodedata.combining(chr(cp))
+) + "]")
+
+# Preferences only change when the ratings change, and the decay drift over a few minutes is far
+# below the printed precision; a short TTL keeps long-lived caches accurate without a DB write
+# hook (the worker and the API share this process, but rating rows are also written directly in
+# tests and tools, so the cache watches the table, not the endpoints).
+CACHE_TTL_S = 300.0
+_cache_lock = threading.Lock()
+_cache: tuple[tuple, float, Preferences] | None = None
+
+
+def _fold_title(title: str) -> str:
+    low = title.lower()
+    if low.isascii():  # NFKD is the identity and there are no combining marks
+        return low
+    decomposed = unicodedata.normalize("NFKD", low)
+    fast = _COMBINING_LATIN.sub("", decomposed)
+    if fast.isascii():
+        return fast
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
 
 def title_terms(title: str) -> set[str]:
-    from .curate import tokens
-
-    return {t for t in tokens(title) if t not in STOPWORDS and not t.isdigit()}
+    return {t for t in _TOKEN.findall(_fold_title(title)) if t not in STOPWORDS and not t.isdigit()}
 
 
 class _Mean:
@@ -56,15 +85,6 @@ class _Mean:
         self.total = self.weight = 0.0
         self.count = 0
 
-    def add(self, value: int, w: float) -> None:
-        self.total += value * w
-        self.weight += w
-        self.count += 1
-
-    @property
-    def affinity(self) -> float:
-        return self.total / (self.weight + PRIOR)
-
 
 @dataclass
 class Preferences:
@@ -73,6 +93,8 @@ class Preferences:
     sections: dict[str, float] = field(default_factory=dict)
     terms: dict[str, float] = field(default_factory=dict)
     counts: dict[str, dict] = field(default_factory=dict)  # how many ratings back each affinity
+    # count of ratings per value (-1, 0, 1): lets the summary avoid a second full table scan
+    values: dict[int, int] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
         return self.count > 0
@@ -90,33 +112,95 @@ class Preferences:
         return round(b * weight, 3)
 
 
-def load_preferences(session: Session) -> Preferences:
-    rows = list(session.scalars(select(ArticleRating)))
+def _fingerprint(session: Session) -> tuple:
+    """One aggregate that changes on any rating insert, update or delete."""
+    row = session.execute(
+        select(
+            func.count(ArticleRating.id),
+            func.coalesce(func.max(ArticleRating.id), 0),
+            func.max(ArticleRating.rated_at),
+            func.coalesce(func.sum(ArticleRating.value), 0),
+        )
+    ).one()
+    return (row[0], row[1], row[2], row[3])
+
+
+def _engine_key(session: Session) -> tuple:
+    bind = session.get_bind()
+    engine = getattr(bind, "engine", bind)
+    return (str(engine.url), id(engine))
+
+
+def _compute_preferences(session: Session) -> Preferences:
+    rows = session.execute(
+        select(
+            ArticleRating.provider_id,
+            ArticleRating.section,
+            ArticleRating.title,
+            ArticleRating.value,
+            ArticleRating.rated_at,
+        )
+    ).all()
     if not rows:
         return Preferences()
     now = utcnow()
-    providers: dict[int, _Mean] = defaultdict(_Mean)
-    sections: dict[str, _Mean] = defaultdict(_Mean)
-    terms: dict[str, _Mean] = defaultdict(_Mean)
-    for r in rows:
-        age_days = max(0.0, (now - r.rated_at).total_seconds() / 86400)
+    values: dict[int, int] = {}
+    providers: dict[int, _Mean] = {}
+    sections: dict[str, _Mean] = {}
+    terms: dict[str, _Mean] = {}
+    for provider_id, section, title, value, rated_at in rows:
+        age_days = max(0.0, (now - rated_at).total_seconds() / 86400)
         w = 0.5 ** (age_days / HALF_LIFE_DAYS)
-        if r.provider_id is not None:
-            providers[r.provider_id].add(r.value, w)
-        sections[r.section].add(r.value, w)
-        for t in title_terms(r.title):
-            terms[t].add(r.value, w)
+        vw = value * w
+        values[value] = values.get(value, 0) + 1
+        if provider_id is not None:
+            mean = providers.get(provider_id)
+            if mean is None:
+                mean = providers[provider_id] = _Mean()
+            mean.total += vw
+            mean.weight += w
+            mean.count += 1
+        mean = sections.get(section)
+        if mean is None:
+            mean = sections[section] = _Mean()
+        mean.total += vw
+        mean.weight += w
+        mean.count += 1
+        for t in title_terms(title):
+            mean = terms.get(t)
+            if mean is None:
+                mean = terms[t] = _Mean()
+            mean.total += vw
+            mean.weight += w
+            mean.count += 1
     return Preferences(
         count=len(rows),
-        providers={k: m.affinity for k, m in providers.items()},
-        sections={k: m.affinity for k, m in sections.items()},
-        terms={k: m.affinity for k, m in terms.items() if m.count >= MIN_TERM_RATINGS},
+        providers={k: m.total / (m.weight + PRIOR) for k, m in providers.items()},
+        sections={k: m.total / (m.weight + PRIOR) for k, m in sections.items()},
+        terms={k: m.total / (m.weight + PRIOR) for k, m in terms.items()
+               if m.count >= MIN_TERM_RATINGS},
         counts={
             "providers": {k: m.count for k, m in providers.items()},
             "sections": {k: m.count for k, m in sections.items()},
             "terms": {k: m.count for k, m in terms.items()},
         },
+        values=values,
     )
+
+
+def load_preferences(session: Session) -> Preferences:
+    global _cache
+    key = _engine_key(session)
+    fingerprint = _fingerprint(session)
+    now = time.monotonic()
+    with _cache_lock:
+        cached = _cache
+    if cached and cached[0] == (key, fingerprint) and now - cached[1] < CACHE_TTL_S:
+        return cached[2]
+    prefs = _compute_preferences(session)
+    with _cache_lock:
+        _cache = ((key, fingerprint), time.monotonic(), prefs)
+    return prefs
 
 
 def ranked(aff: dict, counts: dict, positive: bool, limit: int = 5, threshold: float = 0.15) -> list[tuple]:
