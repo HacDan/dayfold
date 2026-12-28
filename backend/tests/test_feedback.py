@@ -148,3 +148,21 @@ def test_feedback_summary_is_cached_and_refreshes_on_every_change(data_dir, monk
         # Deleting the edition keeps the ratings (and does not change the summary).
         assert c.delete(f"/api/editions/{ed_id}").status_code == 200
         assert c.get("/api/feedback").json() == cleared
+
+
+def test_switched_off_source_leaves_the_candidates(data_dir):
+    from dayfold.db import session_scope
+    from dayfold.models import Provider
+    from dayfold.pipeline.curate import candidates
+    from dayfold.settings import get_section
+
+    with session_scope() as s:
+        add_article(s, "nasa", "Rocket launch scheduled for the lunar mission")
+        add_article(s, "noaa", "Hurricane season forecast for the Atlantic coast")
+    with session_scope() as s:
+        s.scalar(select(Provider).where(Provider.slug == "noaa")).enabled = False
+    with session_scope() as s:
+        cands = candidates(s, get_section(s, "curation"), lambda _: None)
+        titles = [c.article.title for c in cands]
+    assert any(t.startswith("Rocket") for t in titles)
+    assert not any(t.startswith("Hurricane") for t in titles)
